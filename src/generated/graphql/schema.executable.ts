@@ -11,6 +11,7 @@ import { countWorkspaceKeys, resolveKeyOrganization } from "lib/billing/workspac
 import { encrypt, generateApiKey } from "lib/crypto";
 import { apiKeyProviderTable, apiKeyTable, providerKeyTable, usageEventTable, userPreferenceTable, workspaceTable } from "lib/db/schema";
 import { publish } from "lib/events/publisher";
+import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
 import { validateOrgMembership } from "lib/idp";
 import { logAuditEvent } from "lib/logging";
 import { billing, events } from "lib/providers";
@@ -113,7 +114,7 @@ const spec_apiKeyProvider = {
     }
   },
   extensions: {
-    oid: "16410",
+    oid: "16415",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -206,7 +207,7 @@ const workspaceCodec = recordCodec({
     }
   },
   extensions: {
-    oid: "16464",
+    oid: "16469",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -290,7 +291,7 @@ const spec_userPreference = {
     }
   },
   extensions: {
-    oid: "16451",
+    oid: "16456",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -396,7 +397,7 @@ const spec_providerKey = {
     }
   },
   extensions: {
-    oid: "16416",
+    oid: "16421",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -500,7 +501,7 @@ const spec_user = {
     }
   },
   extensions: {
-    oid: "16438",
+    oid: "16443",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -687,7 +688,7 @@ const spec_apiKey = {
     }
   },
   extensions: {
-    oid: "16397",
+    oid: "16402",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -847,7 +848,7 @@ const spec_usageEvent = {
     }
   },
   extensions: {
-    oid: "16426",
+    oid: "16431",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -3629,9 +3630,12 @@ export const objects = {
           });
           await assertOrgMembership(observer.identityProviderId, existing.organizationId);
           await assertOrgPermission(observer, existing.organizationId, "admin");
-          await db.update(apiKeyTable).set({
+          const revokedKeys = await db.update(apiKeyTable).set({
             revokedAt: new Date().toISOString()
-          }).where(and(eq(apiKeyTable.workspaceId, args.id), isNull(apiKeyTable.revokedAt)));
+          }).where(and(eq(apiKeyTable.workspaceId, args.id), isNull(apiKeyTable.revokedAt))).returning({
+            keyHash: apiKeyTable.keyHash
+          });
+          invalidateGatewayKeys(revokedKeys.map(k => k.keyHash));
           const [deleted] = await db.delete(workspaceTable).where(eq(workspaceTable.id, args.id)).returning();
           if (deleted) {
             publish({
@@ -3700,6 +3704,7 @@ export const objects = {
             updatedAt: new Date().toISOString()
           }).where(and(eq(apiKeyTable.id, args.id), isNull(apiKeyTable.revokedAt))).returning();
           if (updated) {
+            invalidateGatewayKeys([updated.keyHash]);
             publish({
               type: "synapse.api_key.revoked",
               source: "omni.synapse",

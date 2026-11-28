@@ -30,6 +30,11 @@ export const {
   ENCRYPTION_KEY,
   /** Shared secret for authenticating gateway-to-API internal requests */
   GATEWAY_SECRET,
+  /**
+   * Gateway base URL for internal calls (evicting revoked keys from its key
+   * cache). A headless Service hostname reaches every replica
+   */
+  GATEWAY_URL,
   /** Iggy streaming host */
   IGGY_HOST = "localhost",
   /** Iggy streaming TCP port */
@@ -68,4 +73,8 @@ if (AUTHZ_API_URL && !AUTHZ_SERVICE_KEY)
   );
 if (!VORTEX_API_URL)
   console.warn("VORTEX_API_URL not set, event streaming disabled");
+if (!GATEWAY_URL)
+  console.warn(
+    "GATEWAY_URL not set, revoked keys stay usable until the gateway key cache expires",
+  );
 if (!AUTH_URL) console.warn("AUTH_URL not set, vault key proxying disabled");

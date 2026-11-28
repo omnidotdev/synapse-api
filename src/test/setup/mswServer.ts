@@ -1,5 +1,5 @@
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import { AUTH_BASE_URL, GATEWAY_URL } from "lib/config/env.config";
 import { HttpResponse, http } from "msw";
 import { setupServer } from "msw/node";
 
@@ -72,4 +72,10 @@ export const mswServer = setupServer(
       name: TEST_USER.name,
     });
   }),
+
+  // Mock gateway key-cache invalidation (revocations call it best-effort)
+  http.post(
+    `${GATEWAY_URL}/internal/invalidate-key`,
+    () => new HttpResponse(null, { status: 204 }),
+  ),
 );

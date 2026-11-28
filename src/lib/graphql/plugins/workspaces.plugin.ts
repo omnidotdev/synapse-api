@@ -9,6 +9,7 @@ import { isProdEnv } from "lib/config/env.config";
 import { MAX_WORKSPACES } from "lib/config/planLimits.config";
 import { apiKeyTable, workspaceTable } from "lib/db/schema";
 import { publish } from "lib/events/publisher";
+import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
 import { validateOrgMembership } from "lib/idp";
 import { logAuditEvent } from "lib/logging";
 import { authz, billing, events } from "lib/providers";
@@ -459,6 +460,7 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           workspaceTable,
           and,
           eq,
+          invalidateGatewayKeys,
           isNull,
           publish,
           events,
@@ -500,7 +502,7 @@ const workspacesPlugin = makeExtendSchemaPlugin({
             );
 
             // Soft-revoke API keys scoped to this workspace before deleting
-            await db
+            const revokedKeys = await db
               .update(apiKeyTable)
               .set({ revokedAt: new Date().toISOString() })
               .where(
@@ -508,7 +510,11 @@ const workspacesPlugin = makeExtendSchemaPlugin({
                   eq(apiKeyTable.workspaceId, args.id),
                   isNull(apiKeyTable.revokedAt),
                 ),
-              );
+              )
+              .returning({ keyHash: apiKeyTable.keyHash });
+
+            // Evict the revoked keys from the gateway's key cache (best-effort)
+            void invalidateGatewayKeys(revokedKeys.map((k) => k.keyHash));
 
             const [deleted] = await db
               .delete(workspaceTable)
@@ -556,6 +562,7 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           workspaceTable,
           and,
           eq,
+          invalidateGatewayKeys,
           isNull,
           publish,
           events,
