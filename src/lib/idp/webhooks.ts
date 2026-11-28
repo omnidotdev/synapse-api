@@ -14,6 +14,7 @@ import { AUTH_WEBHOOK_SECRET } from "lib/config/env.config";
 import { dbPool } from "lib/db";
 import { apiKeyTable } from "lib/db/schema/apiKey.table";
 import { workspaceTable } from "lib/db/schema/workspace.table";
+import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
 
 interface IDPWebhookPayload {
   eventType: "organization.deleted";
@@ -75,15 +76,25 @@ export const handleOrganizationDeleted = async (
         isNull(apiKeyTable.revokedAt),
       ),
     )
-    .returning({ id: apiKeyTable.id });
+    .returning({ id: apiKeyTable.id, keyHash: apiKeyTable.keyHash });
+
+  const revokedHashes = revokedKeys.map((k) => k.keyHash);
 
   if (workspaceIds.length > 0) {
     await dbPool.transaction(async (tx) => {
       // Soft-revoke API keys scoped to those workspaces
-      await tx
+      const workspaceKeys = await tx
         .update(apiKeyTable)
         .set({ revokedAt: new Date().toISOString() })
-        .where(inArray(apiKeyTable.workspaceId, workspaceIds));
+        .where(
+          and(
+            inArray(apiKeyTable.workspaceId, workspaceIds),
+            isNull(apiKeyTable.revokedAt),
+          ),
+        )
+        .returning({ keyHash: apiKeyTable.keyHash });
+
+      revokedHashes.push(...workspaceKeys.map((k) => k.keyHash));
 
       // Delete the workspaces (usage events are kept for audit)
       await tx
@@ -91,6 +102,10 @@ export const handleOrganizationDeleted = async (
         .where(eq(workspaceTable.organizationId, organizationId));
     });
   }
+
+  // Evict the revoked keys from the gateway's key cache once committed
+  // (best-effort, never fails the webhook)
+  void invalidateGatewayKeys(revokedHashes);
 
   // biome-ignore lint/suspicious/noConsole: structured logging
   console.log(

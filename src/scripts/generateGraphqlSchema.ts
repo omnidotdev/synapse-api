@@ -35,6 +35,7 @@ import {
   workspaceTable,
 } from "lib/db/schema";
 import { publish } from "lib/events/publisher";
+import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
 import { validateOrgMembership } from "lib/idp";
 import { logAuditEvent } from "lib/logging";
 import { authz, billing, events } from "lib/providers";
@@ -149,6 +150,7 @@ const generateGraphqlSchema = async () => {
         workspaceTable,
       },
       "lib/events/publisher": { publish },
+      "lib/gateway/invalidateKeys": { invalidateGatewayKeys },
       "lib/idp": { validateOrgMembership },
       "lib/logging": { logAuditEvent },
       "lib/providers": { authz, billing, events },

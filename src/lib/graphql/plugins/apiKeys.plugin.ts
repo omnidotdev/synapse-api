@@ -19,6 +19,7 @@ import {
   workspaceTable,
 } from "lib/db/schema";
 import { publish } from "lib/events/publisher";
+import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
 import { logAuditEvent } from "lib/logging";
 import { authz, billing } from "lib/providers";
 
@@ -393,6 +394,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           apiKeyTable,
           assertOrgPermission,
           eq,
+          invalidateGatewayKeys,
           isNull,
           logAuditEvent,
           publish,
@@ -467,6 +469,10 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
               .returning();
 
             if (updated) {
+              // Evict the key from the gateway's key cache so it stops working
+              // now rather than when the cache TTL lapses (best-effort)
+              void invalidateGatewayKeys([updated.keyHash]);
+
               // Publish event (best-effort, fire-and-forget)
               void publish({
                 type: "synapse.api_key.revoked",
@@ -498,6 +504,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           apiKeyTable,
           assertOrgPermission,
           eq,
+          invalidateGatewayKeys,
           isNull,
           logAuditEvent,
           publish,
