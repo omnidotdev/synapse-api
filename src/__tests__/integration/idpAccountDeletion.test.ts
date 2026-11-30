@@ -170,14 +170,71 @@ describe("user.deleted", () => {
         type: "idp_webhook_processed",
         event: "user.deleted",
         userId: doomed.user.identityProviderId,
+        userFound: false,
         apiKeysRevoked: 0,
-        usersDeleted: 0,
       });
       expect(JSON.stringify(receipt)).not.toContain("@");
     } finally {
       info.mockRestore();
     }
     expect(await tableCounts(ctx.db)).toEqual(afterFirst);
+  });
+
+  test("keeps workspace-billed keys and usage as pseudonymous tombstones", async () => {
+    const evicted = captureEvictions();
+    const organizationId = crypto.randomUUID();
+    const doomed = await seedPerson(ctx.db);
+    const workspaceKey = await apiKeyFactory.create(ctx.db, {
+      userId: doomed.user.id,
+      organizationId,
+    });
+    const productKey = await apiKeyFactory.create(ctx.db, {
+      userId: doomed.user.id,
+      appId: "facet",
+      billingEntityType: "organization",
+      billingEntityId: organizationId,
+    });
+    const [workspaceUsage] = await addUsage(ctx.db, {
+      userId: doomed.user.id,
+      apiKeyId: workspaceKey.id,
+    });
+    await addUsage(ctx.db, {
+      userId: doomed.user.id,
+      apiKeyId: productKey.id,
+    });
+
+    await handleUserDeleted({
+      eventType: "user.deleted",
+      userId: doomed.user.identityProviderId,
+    });
+
+    const rows = await rowsFor(ctx.db, doomed.user.id);
+    // The personal key, its usage, provider keys and preferences are gone
+    expect(rows.providerKeys).toEqual([]);
+    expect(rows.preferences).toEqual([]);
+    expect(rows.apiKeys.map((k) => k.id).sort()).toEqual(
+      [workspaceKey.id, productKey.id].sort(),
+    );
+    expect(rows.apiKeys.every((k) => k.revokedAt !== null)).toBe(true);
+    expect(rows.usage.map((u) => u.apiKeyId).sort()).toEqual(
+      [workspaceKey.id, productKey.id].sort(),
+    );
+    expect(rows.usage.map((u) => u.id)).toContain(workspaceUsage?.id as string);
+    // The user row stays for the foreign keys, with no personal data
+    expect(rows.users).toHaveLength(1);
+    expect(rows.users[0]).toMatchObject({
+      email: null,
+      name: null,
+      avatarUrl: null,
+    });
+
+    const deadline = Date.now() + 2_000;
+    while (evicted.length < 3 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(new Set(evicted)).toEqual(
+      new Set([doomed.key.keyHash, workspaceKey.keyHash, productKey.keyHash]),
+    );
   });
 
   test("an unknown user changes nothing", async () => {
@@ -212,8 +269,15 @@ describe("user.deleted", () => {
       .where(eq(apiKeyTable.id, doomed.key.id));
     expect(key?.revokedAt).not.toBeNull();
 
+    // The retry finds nothing left to revoke but still evicts the key
+    const evicted = captureEvictions();
     await handleUserDeleted(payload);
     expect((await rowsFor(ctx.db, doomed.user.id)).users).toEqual([]);
+    const deadline = Date.now() + 2_000;
+    while (evicted.length < 1 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(evicted).toEqual([doomed.key.keyHash]);
   });
 });
 
@@ -235,7 +299,20 @@ describe("organization.deleted", () => {
       userId: member.id,
       organizationId: crypto.randomUUID(),
     });
+    const productKey = await apiKeyFactory.create(ctx.db, {
+      userId: member.id,
+      appId: "keystone",
+      billingEntityType: "organization",
+      billingEntityId: organizationId,
+    });
+    await apiKeyFactory.create(ctx.db, {
+      userId: member.id,
+      appId: "keystone",
+      billingEntityType: "user",
+      billingEntityId: organizationId,
+    });
     await addUsage(ctx.db, { userId: member.id, apiKeyId: direct.id });
+    await addUsage(ctx.db, { userId: member.id, apiKeyId: productKey.id });
     await addUsage(ctx.db, {
       userId: member.id,
       apiKeyId: scoped.id,
@@ -257,7 +334,10 @@ describe("organization.deleted", () => {
       .select({ id: apiKeyTable.id })
       .from(apiKeyTable)
       .where(eq(apiKeyTable.userId, member.id));
-    expect(keys.map((k) => k.id)).toEqual([elsewhere.id]);
+    // Only the unrelated workspace key and the user-billed product key remain
+    expect(keys).toHaveLength(2);
+    expect(keys.map((k) => k.id)).toContain(elsewhere.id);
+    expect(keys.map((k) => k.id)).not.toContain(productKey.id);
     expect(
       await ctx.db
         .select({ id: usageEventTable.id })
@@ -266,8 +346,8 @@ describe("organization.deleted", () => {
     ).toEqual([{ id: keptUsage?.id as string }]);
     expect(await tableCounts(ctx.db)).toEqual({
       ...before,
-      apiKey: before.apiKey - 2,
-      usageEvent: before.usageEvent - 2,
+      apiKey: before.apiKey - 3,
+      usageEvent: before.usageEvent - 3,
       workspace: before.workspace - 1,
     });
 

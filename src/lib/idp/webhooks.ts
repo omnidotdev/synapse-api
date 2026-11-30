@@ -1,7 +1,8 @@
 /**
  * IDP webhook handler for account and organization lifecycle events.
  *
- * `user.deleted` erases everything Synapse keeps for the person, and
+ * `user.deleted` erases the person's data (keeping, as revoked and
+ * pseudonymous tombstones, only what a surviving workspace bills), and
  * `organization.deleted` erases everything keyed to the organization. Both
  * first revoke the affected API keys in their own committed step (and evict
  * them from the gateway cache), so a key stops working even if the erase
@@ -70,16 +71,23 @@ const verifySignature = (
   }
 };
 
+/** Gateway evictions run after commit and never fail the webhook */
+const evictKeys = (keyHashes: string[]): void => {
+  const unique = [...new Set(keyHashes)];
+  if (unique.length > 0) void invalidateGatewayKeys(unique);
+};
+
 /**
  * Handle organization deletion.
  *
- * Revokes every key the organization owns (direct keys billing it, and keys
- * scoped to its workspaces) right away, then erases those keys, their usage
- * events, and the workspaces. Keys are revoked rather than left to the erase
- * so they stop authenticating even if the erase fails and is retried. Usage
- * events are deleted with the keys they reference: the billing ledger lives
- * in the billing service, and a deleted organization has no allowance left to
- * count against
+ * The organization's keys are its direct keys (`organization_id`), keys
+ * scoped to its workspaces, and product-provisioned keys that bill it
+ * (`billing_entity_type = organization`). They are revoked right away in their
+ * own committed step, so they stop authenticating even if the erase fails,
+ * then erased with their usage events and the workspaces in one transaction.
+ * The organization no longer exists, so no surviving allowance counts that
+ * usage. Every deleted key is evicted from the gateway after commit, so a
+ * retry after a crash still evicts what an earlier attempt revoked
  */
 export const handleOrganizationDeleted = async (
   payload: OrganizationDeletedPayload,
@@ -92,13 +100,16 @@ export const handleOrganizationDeleted = async (
     .where(eq(workspaceTable.organizationId, organizationId));
   const workspaceIds = workspaces.map((w) => w.id);
 
-  const ownedByOrganization =
-    workspaceIds.length > 0
-      ? or(
-          eq(apiKeyTable.organizationId, organizationId),
-          inArray(apiKeyTable.workspaceId, workspaceIds),
-        )
-      : eq(apiKeyTable.organizationId, organizationId);
+  const ownedByOrganization = or(
+    eq(apiKeyTable.organizationId, organizationId),
+    and(
+      eq(apiKeyTable.billingEntityType, "organization"),
+      eq(apiKeyTable.billingEntityId, organizationId),
+    ),
+    ...(workspaceIds.length > 0
+      ? [inArray(apiKeyTable.workspaceId, workspaceIds)]
+      : []),
+  );
 
   // Step 1, committed on its own: the keys stop working now
   const revokedKeys = await dbPool
@@ -106,15 +117,12 @@ export const handleOrganizationDeleted = async (
     .set({ revokedAt: new Date().toISOString() })
     .where(and(ownedByOrganization, isNull(apiKeyTable.revokedAt)))
     .returning({ keyHash: apiKeyTable.keyHash });
-
-  // Evict the revoked keys from the gateway's key cache once committed
-  // (best-effort, never fails the webhook)
-  void invalidateGatewayKeys(revokedKeys.map((k) => k.keyHash));
+  evictKeys(revokedKeys.map((k) => k.keyHash));
 
   // Step 2: erase, all or nothing
   const erased = await dbPool.transaction(async (tx) => {
     const keys = await tx
-      .select({ id: apiKeyTable.id })
+      .select({ id: apiKeyTable.id, keyHash: apiKeyTable.keyHash })
       .from(apiKeyTable)
       .where(ownedByOrganization);
     const keyIds = keys.map((k) => k.id);
@@ -147,11 +155,16 @@ export const handleOrganizationDeleted = async (
       .returning({ id: workspaceTable.id });
 
     return {
+      keyHashes: keys.map((k) => k.keyHash),
       usageEvents: usageEvents.length,
       apiKeys: apiKeys.length,
       workspaces: removedWorkspaces.length,
     };
   });
+  // Keys this attempt did not just revoke (revoked by an earlier attempt that
+  // crashed before evicting, or created since) are evicted now
+  const justRevoked = new Set(revokedKeys.map((k) => k.keyHash));
+  evictKeys(erased.keyHashes.filter((h) => !justRevoked.has(h)));
 
   console.info(
     JSON.stringify({
@@ -169,17 +182,37 @@ export const handleOrganizationDeleted = async (
 };
 
 /**
+ * Whether a key bills a workspace (an organization) rather than the person:
+ * a direct key owned by a workspace or scoped to a workspace resource, or a
+ * product key billed to an organization
+ */
+const billsWorkspace = (key: {
+  organizationId: string | null;
+  workspaceId: string | null;
+  billingEntityType: string | null;
+}): boolean =>
+  key.organizationId !== null ||
+  key.workspaceId !== null ||
+  key.billingEntityType === "organization";
+
+/**
  * Handle account deletion.
  *
- * Revokes all of the person's API keys right away, then erases what Synapse
- * keeps for them: usage events, provider keys, preferences, API keys, and the
- * local user record (which mirrors their email and name). Every type is hard
- * deleted: provider keys are third-party secrets, preferences and the user
- * record are personal data with no use once the account is gone, and usage
- * events identify the person while the billing ledger lives in the billing
- * service. Keys are revoked first so they stop authenticating even if the
- * erase fails and is retried. Rows of other users and organizations are
- * never touched: every delete is keyed to this user's id or their keys
+ * Revokes all of the person's API keys right away in their own committed
+ * step, so they stop authenticating even if the erase fails and is retried.
+ * Then, in one transaction:
+ * - provider keys (third-party secrets) and preferences are hard deleted
+ * - keys billed to the person (legacy direct keys, product keys billed to the
+ *   user) are hard deleted with their usage events
+ * - keys billed to a workspace stay as revoked tombstones with their usage,
+ *   because that usage is the surviving workspace's: it counts toward the
+ *   workspace's monthly allowance and feeds billing reconciliation, so
+ *   erasing it would hand back quota and break the ledger
+ * - the user row is deleted when nothing references it, otherwise kept as a
+ *   tombstone with email, name, and avatar cleared (the usage foreign keys
+ *   need the row), so no personal data remains either way
+ * Every key of the person is evicted from the gateway, so a retry after a
+ * crash still evicts what an earlier attempt revoked
  */
 export const handleUserDeleted = async (
   payload: UserDeletedPayload,
@@ -197,8 +230,10 @@ export const handleUserDeleted = async (
     usageEvents: 0,
     providerKeys: 0,
     preferences: 0,
-    apiKeys: 0,
-    users: 0,
+    apiKeysDeleted: 0,
+    apiKeysKept: 0,
+    userDeleted: false,
+    userScrubbed: false,
   };
 
   if (user) {
@@ -211,30 +246,31 @@ export const handleUserDeleted = async (
       )
       .returning({ keyHash: apiKeyTable.keyHash });
     revokedCount = revokedKeys.length;
-
-    // Evict the revoked keys from the gateway's key cache once committed
-    // (best-effort, never fails the webhook)
-    void invalidateGatewayKeys(revokedKeys.map((k) => k.keyHash));
+    evictKeys(revokedKeys.map((k) => k.keyHash));
 
     // Step 2: erase, all or nothing
-    erased = await dbPool.transaction(async (tx) => {
+    const result = await dbPool.transaction(async (tx) => {
       const keys = await tx
-        .select({ id: apiKeyTable.id })
+        .select({
+          id: apiKeyTable.id,
+          keyHash: apiKeyTable.keyHash,
+          organizationId: apiKeyTable.organizationId,
+          workspaceId: apiKeyTable.workspaceId,
+          billingEntityType: apiKeyTable.billingEntityType,
+        })
         .from(apiKeyTable)
         .where(eq(apiKeyTable.userId, user.id));
-      const keyIds = keys.map((k) => k.id);
+      const personalKeyIds = keys
+        .filter((k) => !billsWorkspace(k))
+        .map((k) => k.id);
 
-      const usageEvents = await tx
-        .delete(usageEventTable)
-        .where(
-          keyIds.length > 0
-            ? or(
-                eq(usageEventTable.userId, user.id),
-                inArray(usageEventTable.apiKeyId, keyIds),
-              )
-            : eq(usageEventTable.userId, user.id),
-        )
-        .returning({ id: usageEventTable.id });
+      const usageEvents =
+        personalKeyIds.length > 0
+          ? await tx
+              .delete(usageEventTable)
+              .where(inArray(usageEventTable.apiKeyId, personalKeyIds))
+              .returning({ id: usageEventTable.id })
+          : [];
 
       // Deleting provider and API keys cascades their api_key_provider links
       const providerKeys = await tx
@@ -247,24 +283,57 @@ export const handleUserDeleted = async (
         .where(eq(userPreferenceTable.userId, user.id))
         .returning({ id: userPreferenceTable.id });
 
-      const apiKeys = await tx
-        .delete(apiKeyTable)
-        .where(eq(apiKeyTable.userId, user.id))
-        .returning({ id: apiKeyTable.id });
+      const apiKeys =
+        personalKeyIds.length > 0
+          ? await tx
+              .delete(apiKeyTable)
+              .where(inArray(apiKeyTable.id, personalKeyIds))
+              .returning({ id: apiKeyTable.id })
+          : [];
 
-      const users = await tx
-        .delete(userTable)
-        .where(eq(userTable.id, user.id))
-        .returning({ id: userTable.id });
+      const [stillReferenced] = await tx
+        .select({ id: usageEventTable.id })
+        .from(usageEventTable)
+        .where(eq(usageEventTable.userId, user.id))
+        .limit(1);
+      const keysKept = keys.length - apiKeys.length;
+
+      let userDeleted = false;
+      let userScrubbed = false;
+      if (keysKept === 0 && !stillReferenced) {
+        await tx.delete(userTable).where(eq(userTable.id, user.id));
+        userDeleted = true;
+      } else {
+        await tx
+          .update(userTable)
+          .set({
+            email: null,
+            name: null,
+            avatarUrl: null,
+            updatedAt: new Date().toISOString(),
+          })
+          .where(eq(userTable.id, user.id));
+        userScrubbed = true;
+      }
 
       return {
-        usageEvents: usageEvents.length,
-        providerKeys: providerKeys.length,
-        preferences: preferences.length,
-        apiKeys: apiKeys.length,
-        users: users.length,
+        keyHashes: keys.map((k) => k.keyHash),
+        erased: {
+          usageEvents: usageEvents.length,
+          providerKeys: providerKeys.length,
+          preferences: preferences.length,
+          apiKeysDeleted: apiKeys.length,
+          apiKeysKept: keysKept,
+          userDeleted,
+          userScrubbed,
+        },
       };
     });
+    // Keys this attempt did not just revoke (revoked by an earlier attempt
+    // that crashed before evicting, or created since) are evicted now
+    const justRevoked = new Set(revokedKeys.map((k) => k.keyHash));
+    evictKeys(result.keyHashes.filter((h) => !justRevoked.has(h)));
+    erased = result.erased;
   }
 
   // Receipt line: only opaque ids and counts, never personal data
@@ -273,12 +342,15 @@ export const handleUserDeleted = async (
       type: "idp_webhook_processed",
       event: "user.deleted",
       userId: identityProviderId,
+      userFound: !!user,
       apiKeysRevoked: revokedCount,
-      apiKeysDeleted: erased.apiKeys,
+      apiKeysDeleted: erased.apiKeysDeleted,
+      apiKeysKeptForWorkspaces: erased.apiKeysKept,
       usageEventsDeleted: erased.usageEvents,
       providerKeysDeleted: erased.providerKeys,
       preferencesDeleted: erased.preferences,
-      usersDeleted: erased.users,
+      userDeleted: erased.userDeleted,
+      userScrubbed: erased.userScrubbed,
       timestamp: new Date().toISOString(),
     }),
   );
@@ -324,7 +396,7 @@ const idpWebhook = new Elysia().post(
       const body = JSON.parse(rawBody) as IDPWebhookPayload;
 
       // Ids are UUID columns: refuse a malformed one up front instead of
-      // failing the query (the bus dead-letters a 4xx after its retries)
+      // failing the query on every retry
       const targetId =
         body.eventType === "user.deleted" ? body.userId : body.organizationId;
       if (
