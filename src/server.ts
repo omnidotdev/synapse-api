@@ -35,6 +35,7 @@ import ensureDatabase from "lib/db/ensureDatabase";
 import { closePublisher, initPublisher } from "lib/events/publisher";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
 import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
+import { startDeletedAccountReconcile } from "lib/idp/reconcileSchedule";
 import organizationMiddleware from "lib/middleware/organization.middleware";
 import {
   dailyUsageRoute,
@@ -260,6 +261,9 @@ const app = new Elysia({
   )
   .listen({ port: Number(PORT), hostname: "::" });
 
+// Erase data of accounts whose deletion event never arrived
+const stopDeletedAccountReconcile = startDeletedAccountReconcile();
+
 // biome-ignore lint/suspicious/noConsole: root logging
 console.log(
   `🦊 ${appConfig.name} Elysia server running at ${app.server?.url.toString().slice(0, -1)}`,
@@ -279,6 +283,9 @@ const shutdown = async (signal: string) => {
 
   // Stop accepting new connections
   app.stop();
+
+  // Stop the periodic deleted-account reconcile
+  stopDeletedAccountReconcile();
 
   // Close database pool
   await pgPool.end();

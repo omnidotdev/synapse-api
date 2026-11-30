@@ -51,6 +51,11 @@ export const {
   AUTH_URL,
   /** Service key for authenticating with Auth */
   AUTH_SERVICE_KEY,
+  /**
+   * Service key for the IDP's batch account-existence check, used by the
+   * deleted-account reconcile
+   */
+  USER_LOOKUP_SERVICE_KEY,
 } = process.env;
 
 export const isDevEnv = NODE_ENV === "development",
@@ -78,3 +83,7 @@ if (!GATEWAY_URL)
     "GATEWAY_URL not set, revoked keys stay usable until the gateway key cache expires",
   );
 if (!AUTH_URL) console.warn("AUTH_URL not set, vault key proxying disabled");
+if (!USER_LOOKUP_SERVICE_KEY)
+  console.warn(
+    "USER_LOOKUP_SERVICE_KEY not set, deleted-account reconcile disabled",
+  );
