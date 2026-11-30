@@ -17,8 +17,9 @@ import {
 } from "lib/idp/reconcile";
 
 const apply = process.argv.includes("--apply");
-// A human-run pass may exceed the automatic per-run cap
-const maxErasures = Number.POSITIVE_INFINITY;
+// A human runs this after reviewing the dry run, so the automatic erasure
+// guard does not apply
+const guard = () => true;
 
 if (!USER_LOOKUP_SERVICE_KEY || !AUTH_BASE_URL) {
   console.error("USER_LOOKUP_SERVICE_KEY and AUTH_BASE_URL are required");
@@ -31,7 +32,7 @@ const result = await reconcileDeletedUsers({
     serviceKey: USER_LOOKUP_SERVICE_KEY,
   }),
   apply,
-  maxErasures,
+  guard,
 });
 
 console.info(

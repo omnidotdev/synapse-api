@@ -1,13 +1,23 @@
 import { describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
 
-import { providerKeyTable, userTable } from "lib/db/schema";
+import {
+  apiKeyTable,
+  providerKeyTable,
+  usageEventTable,
+  userTable,
+} from "lib/db/schema";
 import {
   createIdpExistenceLookup,
   positivelyMissing,
   reconcileDeletedUsers,
+  withinErasureGuard,
 } from "lib/idp/reconcile";
-import { providerKeyFactory, userFactory } from "test/factories";
+import {
+  apiKeyFactory,
+  providerKeyFactory,
+  userFactory,
+} from "test/factories";
 import { setupTestContext } from "test/setup/testContext";
 
 import type { ExistenceLookup } from "lib/idp/reconcile";
@@ -158,6 +168,7 @@ describe("reconcileDeletedUsers", () => {
           second.identityProviderId,
         ]),
         apply: true,
+        guard: () => true,
         erase: async (id) => {
           if (id === first.identityProviderId) throw new Error("db down");
         },
@@ -171,22 +182,34 @@ describe("reconcileDeletedUsers", () => {
 });
 
 describe("reconcile safety and leftovers", () => {
-  test("stops erasing when an implausible number of accounts are missing", async () => {
+  test("the guard refuses implausible counts and shares", () => {
+    expect(withinErasureGuard(1, 9)).toBe(true);
+    expect(withinErasureGuard(5, 9)).toBe(false);
+    expect(withinErasureGuard(5, 100)).toBe(true);
+    expect(withinErasureGuard(11, 1000)).toBe(false);
+  });
+
+  test("decides from the full scan and erases nothing when the guard trips", async () => {
     const users = await Promise.all(
-      [1, 2, 3].map(() => userFactory.create(ctx.db)),
+      [1, 2, 3, 4, 5].map(() => userFactory.create(ctx.db)),
     );
     const erase = mock(async (_id: string) => {});
     const error = console.error;
     console.error = () => {};
     try {
+      // Two of five missing, spread over separate batches: 40% trips the guard
       const result = await reconcileDeletedUsers({
         db: ctx.db,
-        lookup: idpWithDeleted(users.map((u) => u.identityProviderId)),
+        lookup: idpWithDeleted([
+          users[0]?.identityProviderId as string,
+          users[4]?.identityProviderId as string,
+        ]),
         apply: true,
         erase,
-        maxErasures: 2,
+        batchSize: 2,
       });
-      expect(result.failedBatches).toBe(1);
+      expect(result.guardTripped).toBe(true);
+      expect(result.missing).toHaveLength(2);
     } finally {
       console.error = error;
     }
@@ -228,6 +251,53 @@ describe("reconcile safety and leftovers", () => {
   });
 });
 
+describe("leftover sweep", () => {
+  test("never matches a tombstone that only keeps revoked workspace-billed keys", async () => {
+    const user = await userFactory.create(ctx.db, {
+      email: null,
+      name: null,
+      deletedAt: new Date().toISOString(),
+    });
+    const revokedAt = new Date().toISOString();
+    const keys = await Promise.all([
+      apiKeyFactory.create(ctx.db, {
+        userId: user.id,
+        organizationId: crypto.randomUUID(),
+        revokedAt,
+      }),
+      apiKeyFactory.create(ctx.db, {
+        userId: user.id,
+        appId: "facet",
+        billingEntityType: "organization",
+        billingEntityId: crypto.randomUUID(),
+        revokedAt,
+      }),
+    ]);
+    for (const key of keys) {
+      await ctx.db.insert(usageEventTable).values({
+        userId: user.id,
+        apiKeyId: key.id,
+        provider: "openai",
+        model: "gpt-test",
+        mode: "byok",
+      });
+    }
+
+    const result = await reconcileDeletedUsers({
+      db: ctx.db,
+      lookup: idpWithDeleted([]),
+      apply: true,
+    });
+
+    expect(result.leftovers).toEqual([]);
+    const kept = await ctx.db
+      .select()
+      .from(apiKeyTable)
+      .where(eq(apiKeyTable.userId, user.id));
+    expect(kept).toHaveLength(2);
+  });
+});
+
 describe("createIdpExistenceLookup", () => {
   test("posts the ids in the body with the service key", async () => {
     const id = crypto.randomUUID();
@@ -246,6 +316,7 @@ describe("createIdpExistenceLookup", () => {
     expect(String(url)).toBe("https://identity.test/api/users/existence");
     expect(String(url)).not.toContain(id);
     expect(init?.method).toBe("POST");
+    expect(init?.redirect).toBe("error");
     expect(new Headers(init?.headers).get("authorization")).toBe(
       "Bearer lookup-key",
     );

@@ -36,11 +36,27 @@ export type ExistenceLookup = (ids: string[]) => Promise<ExistenceAnswer>;
 const BATCH_SIZE = 100;
 
 /**
- * Most accounts one automatic pass may erase. A larger count points at a
- * misconfiguration (asking the wrong IDP) more likely than real deletions, so
- * the pass stops and a human runs the reconcile script after checking
+ * Guard for automatic passes: the whole scan finishes before anything is
+ * erased, and the pass erases nothing when more than this many accounts, or
+ * (when more than one) more than MAX_MISSING_SHARE of the accounts checked,
+ * come back missing. Such a count points at the IDP answering from the wrong
+ * source (a restore, a wrong database, changed subject ids) more likely than
+ * at real deletions, and a false erase locks a real person out for good, so a
+ * human runs the reconcile script after checking instead
  */
-const MAX_ERASURES_PER_RUN = 50;
+const MAX_ERASURES_PER_RUN = 10;
+const MAX_MISSING_SHARE = 0.1;
+
+/** Whether an automatic pass may erase `missing` of `checked` accounts */
+export const withinErasureGuard = (
+  missing: number,
+  checked: number,
+  maxErasures: number = MAX_ERASURES_PER_RUN,
+): boolean => {
+  if (missing > maxErasures) return false;
+  if (missing > 1 && missing > checked * MAX_MISSING_SHARE) return false;
+  return true;
+};
 
 /** Per-request timeout for the IDP lookup */
 const LOOKUP_TIMEOUT_MS = 10_000;
@@ -68,6 +84,8 @@ export const createIdpExistenceLookup = ({
         authorization: `Bearer ${serviceKey}`,
       },
       body: JSON.stringify({ userIds: ids }),
+      // Never follow a redirect: the service key must only reach the IDP
+      redirect: "error",
       signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
     if (response.status !== 200) {
@@ -112,6 +130,8 @@ export type ReconcileResult = {
   erased: number;
   failedBatches: number;
   failedErasures: number;
+  /** The erasure guard refused to erase the missing accounts */
+  guardTripped: boolean;
 };
 
 /**
@@ -125,15 +145,18 @@ export const reconcileDeletedUsers = async ({
   erase = (userId: string) =>
     handleUserDeleted({ eventType: "user.deleted", userId }),
   batchSize = BATCH_SIZE,
-  maxErasures = MAX_ERASURES_PER_RUN,
+  guard = withinErasureGuard,
 }: {
   lookup: ExistenceLookup;
   apply: boolean;
   db?: typeof dbPool;
   erase?: (identityProviderId: string) => Promise<void>;
   batchSize?: number;
-  /** Stop applying once this many accounts were found missing in one run */
-  maxErasures?: number;
+  /**
+   * Decides from the full scan whether the missing accounts may be erased.
+   * The hand-run script passes a guard that always allows
+   */
+  guard?: (missing: number, checked: number) => boolean;
 }): Promise<ReconcileResult> => {
   const result: ReconcileResult = {
     checked: 0,
@@ -142,6 +165,7 @@ export const reconcileDeletedUsers = async ({
     erased: 0,
     failedBatches: 0,
     failedErasures: 0,
+    guardTripped: false,
   };
 
   let after: string | null = null;
@@ -170,7 +194,7 @@ export const reconcileDeletedUsers = async ({
       missing = positivelyMissing(ids, await lookup(ids));
     } catch (err) {
       missing = null;
-      console.warn(
+      console.error(
         "[reconcile] existence lookup failed, batch skipped:",
         err instanceof Error ? err.message : "unknown error",
       );
@@ -181,25 +205,27 @@ export const reconcileDeletedUsers = async ({
     }
 
     result.missing.push(...missing);
-    if (!apply) continue;
-    if (result.missing.length > maxErasures) {
-      console.error(
-        `[reconcile] more than ${maxErasures} accounts reported missing in one run, stopped without erasing further; run the reconcile script after checking`,
-      );
-      result.failedBatches += 1;
-      break;
-    }
+  }
 
-    for (const id of missing) {
-      try {
-        await erase(id);
-        result.erased += 1;
-      } catch (err) {
-        result.failedErasures += 1;
-        console.error(
-          "[reconcile] account erase failed, retried next run:",
-          err instanceof Error ? err.name : "unknown error",
-        );
+  // Decide from the complete scan, before erasing anything
+  if (apply && result.missing.length > 0) {
+    if (!guard(result.missing.length, result.checked)) {
+      result.guardTripped = true;
+      console.error(
+        `[reconcile] ${result.missing.length} of ${result.checked} accounts reported missing, above the automatic limit; nothing erased, run the reconcile script after checking`,
+      );
+    } else {
+      for (const id of result.missing) {
+        try {
+          await erase(id);
+          result.erased += 1;
+        } catch (err) {
+          result.failedErasures += 1;
+          console.error(
+            "[reconcile] account erase failed, retried next run:",
+            err instanceof Error ? err.name : "unknown error",
+          );
+        }
       }
     }
   }
@@ -260,6 +286,7 @@ export const reconcileDeletedUsers = async ({
       erased: result.erased,
       failedBatches: result.failedBatches,
       failedErasures: result.failedErasures,
+      guardTripped: result.guardTripped,
       timestamp: new Date().toISOString(),
     }),
   );

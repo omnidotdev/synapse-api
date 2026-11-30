@@ -20,6 +20,7 @@ const LOCK_KEY = 0x5e1e7ed;
  */
 const runExclusive = async (run: () => Promise<unknown>): Promise<void> => {
   const client = await pgPool.connect();
+  let releaseError: Error | undefined;
   try {
     const { rows } = await client.query<{ locked: boolean }>(
       "select pg_try_advisory_lock($1) as locked",
@@ -29,10 +30,15 @@ const runExclusive = async (run: () => Promise<unknown>): Promise<void> => {
     try {
       await run();
     } finally {
-      await client.query("select pg_advisory_unlock($1)", [LOCK_KEY]);
+      await client
+        .query("select pg_advisory_unlock($1)", [LOCK_KEY])
+        .catch((err: Error) => {
+          // Destroy the connection rather than return it holding the lock
+          releaseError = err;
+        });
     }
   } finally {
-    client.release();
+    client.release(releaseError);
   }
 };
 
@@ -53,7 +59,9 @@ export const startDeletedAccountReconcile = (): (() => void) => {
       (err) =>
         console.error(
           "[reconcile] pass failed:",
-          err instanceof Error ? err.name : "unknown error",
+          err instanceof Error
+            ? `${err.name}${"code" in err ? `: ${String((err as { code: unknown }).code)}` : ""}`
+            : "unknown error",
         ),
     );
 
