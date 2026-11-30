@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 
 import {
   LAST_KNOWN_MAX_AGE_MS,
+  forget,
   resolveEntitlements,
 } from "./lastKnownEntitlements";
 
@@ -133,6 +134,19 @@ describe("resolveEntitlements", () => {
     ).toBeNull();
     expect(
       await resolveEntitlements(down, "organization", entityId, "facet"),
+    ).toBeNull();
+  });
+
+  it("forgets an entity's answers when its entitlements change", async () => {
+    const entityId = crypto.randomUUID();
+    const provider = providerAnswering(success("pro"), outage);
+
+    await resolveEntitlements(provider, "organization", entityId, "synapse");
+
+    // A change webhook arrived, then Aether went down: no old tier is served
+    forget("organization", entityId);
+    expect(
+      await resolveEntitlements(provider, "organization", entityId, "synapse"),
     ).toBeNull();
   });
 });

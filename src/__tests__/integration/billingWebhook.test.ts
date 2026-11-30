@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { describe, expect, test } from "bun:test";
 import { Elysia } from "elysia";
 
+import { resolveEntitlements } from "lib/billing/lastKnownEntitlements";
 import billingWebhook from "lib/providers/billing/webhooks";
 import { userTable } from "lib/db/schema";
 import { userFactory } from "test/factories";
@@ -125,6 +126,48 @@ describe("POST /webhooks/billing", () => {
 			.where(eq(userTable.identityProviderId, user.identityProviderId));
 
 		expect(updated.plan).toBe("pro");
+	});
+
+	test("an entitlement change forgets the tier remembered for outages", async () => {
+		const entityId = crypto.randomUUID();
+		const answers = [
+			{
+				status: "success" as const,
+				data: { entitlements: [{ featureKey: "tier", value: "pro" }] } as never,
+			},
+			{ status: "unavailable" as const, error: "503" },
+		];
+		const provider = { getEntitlementsResult: async () => answers.shift()! };
+
+		await resolveEntitlements(provider, "organization", entityId, "synapse");
+
+		const payload = JSON.stringify({
+			eventType: "entitlement.updated",
+			entityType: "organization",
+			entityId,
+			productId: "synapse",
+			featureKey: "tier",
+			value: "free",
+			version: 2,
+			timestamp: new Date().toISOString(),
+		});
+
+		const res = await app.handle(
+			new Request("http://test/webhooks/billing", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"x-billing-signature": signPayload(payload),
+				},
+				body: payload,
+			}),
+		);
+		expect(res.status).toBe(200);
+
+		// Aether is now down: the pre-downgrade tier must not be served
+		expect(
+			await resolveEntitlements(provider, "organization", entityId, "synapse"),
+		).toBeNull();
 	});
 
 	test("resets user.plan to free on entitlement.deleted", async () => {

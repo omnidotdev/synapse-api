@@ -298,6 +298,25 @@ describe("POST /internal/resolve-key", () => {
 		outage.mockRestore();
 	});
 
+	test("a plan saved only locally is not honored when Aether has no account", async () => {
+		const user = await userFactory.create(ctx.db, { plan: "pro" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+		});
+
+		const getEntitlementsSpy = mockEntitlements(null);
+
+		const body = await (await resolveKey(raw, GATEWAY_SECRET)).json();
+		expect(body.plan).toBe("free");
+		expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.free);
+
+		getEntitlementsSpy.mockRestore();
+	});
+
 	test("a live downgrade wins over the persisted plan and is written back", async () => {
 		const user = await userFactory.create(ctx.db, { plan: "pro" });
 		const { raw, hash, hint } = generateApiKey();

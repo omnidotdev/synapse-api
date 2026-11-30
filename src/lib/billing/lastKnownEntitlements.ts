@@ -41,6 +41,21 @@ const remember = (key: string, value: Remembered) => {
 };
 
 /**
+ * Forget every remembered answer for an entity (all products). Called when
+ * Aether reports an entitlement change, so an outage right after a downgrade
+ * cannot serve the tier from before it
+ * @param entityType - Billed entity type.
+ * @param entityId - Billed entity id.
+ */
+export const forget = (entityType: string, entityId: string): void => {
+  const prefix = `${entityType}:${entityId}:`;
+
+  for (const key of remembered.keys()) {
+    if (key.startsWith(prefix)) remembered.delete(key);
+  }
+};
+
+/**
  * Fetch an entity's entitlements, falling back to its last definite answer
  * (under an hour old) when Aether is unavailable.
  * @param provider - Billing provider.
@@ -71,6 +86,15 @@ export const resolveEntitlements = async (
 
   if (result.status !== "unavailable") {
     const entitlements = result.status === "success" ? result.data : null;
+
+    // Log when a 404 becomes the entity's answer (first sight, or replacing
+    // remembered entitlements), not on every request while it stays one
+    if (!entitlements && remembered.get(key)?.entitlements !== null) {
+      console.warn(
+        `[billing] no billing account for ${entityType} ${entityId} (${appId}), treating as free`,
+      );
+    }
+
     remember(key, { entitlements, at: now() });
     return entitlements;
   }
