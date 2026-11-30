@@ -2,6 +2,7 @@ import { isWithinLimit } from "@omnidotdev/providers/billing";
 import { and, eq, isNull } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
+import { resolveEntitlements } from "lib/billing/lastKnownEntitlements";
 import { storedProductScope } from "lib/billing/productScope";
 import {
   countUserRequests,
@@ -86,8 +87,8 @@ const checkMonthlyRequestQuota = (
 
 /**
  * Derive the plan from the tier entitlement. Free when there are no
- * entitlements (no billing account, or Aether unavailable) or the tier is not
- * a paid one
+ * entitlements (no billing account, or Aether unavailable with no recent
+ * answer) or the tier is not a paid one
  */
 const planFromEntitlements = (
   entitlements: EntitlementsResponse | null,
@@ -177,32 +178,43 @@ const resolveKeyRoute = new Elysia().post(
     // checkout subscribes). Null for product keys and legacy direct keys
     const workspaceEntity = scope ? null : workspaceBillingEntity(apiKey);
 
-    // Fetch entitlements once for plan resolution and feature checks
-    const entitlements = await (scope
-      ? billing.getEntitlements(
-          scope.billingEntity.entityType,
-          scope.billingEntity.entityId,
-          scope.appId,
-        )
+    // Fetch entitlements once for plan resolution and feature checks, from the
+    // entity this key bills (the product, the workspace, or the legacy key's
+    // owner). During an Aether outage the entity's last definite answer stands
+    // in for up to an hour (see lastKnownEntitlements)
+    const billed = scope
+      ? {
+          entityType: scope.billingEntity.entityType,
+          entityId: scope.billingEntity.entityId,
+          appId: scope.appId,
+        }
       : workspaceEntity
-        ? billing.getEntitlements(
-            workspaceEntity.entityType,
-            workspaceEntity.entityId,
-            "synapse",
-          )
-        : billing.getEntitlements("user", user.identityProviderId, "synapse")
-    ).catch(() => null);
+        ? {
+            entityType: workspaceEntity.entityType,
+            entityId: workspaceEntity.entityId,
+            appId: "synapse",
+          }
+        : {
+            entityType: "user",
+            entityId: user.identityProviderId,
+            appId: "synapse",
+          };
+    const entitlements = await resolveEntitlements(
+      billing,
+      billed.entityType,
+      billed.entityId,
+      billed.appId,
+    );
 
-    // Aether is authoritative for the tier of the entity this key bills (the
-    // workspace, the product, or the legacy key's owner). When it has no answer
-    // (no billing account, or an outage past the provider's short cache), the
-    // key gets free limits. Never fall back to the persisted user.plan: it is
-    // the owner's personal tier, which may be stale after a missed downgrade
-    // webhook and never applies to a workspace or product key anyway
+    // Aether is authoritative for the tier. With no answer at all (no billing
+    // account, or an outage with nothing recent remembered) the key gets free
+    // limits. Never fall back to the persisted user.plan: it is the owner's
+    // personal tier, which may be stale after a missed downgrade webhook and
+    // never applies to a workspace or product key anyway
     const plan = planFromEntitlements(entitlements);
 
-    // Backfill the DB so it tracks the live tier. Only for legacy user-billed
-    // keys with a live answer: user.plan is the user's own Synapse tier, and
+    // Backfill the DB so it tracks Aether's tier. Only for legacy user-billed
+    // keys with an Aether answer: user.plan is the user's own Synapse tier, and
     // neither a product's nor a workspace's tier may overwrite it
     if (entitlements && !scope && !workspaceEntity && plan !== user.plan) {
       dbPool
