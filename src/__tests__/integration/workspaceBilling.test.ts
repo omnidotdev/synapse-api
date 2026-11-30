@@ -131,7 +131,7 @@ describe("workspace counters", () => {
 });
 
 describe("organization deletion", () => {
-	test("revokes the deleted workspace's keys and leaves others alone", async () => {
+	test("erases the deleted workspace's keys and leaves others alone", async () => {
 		const organizationId = crypto.randomUUID();
 		const user = await userFactory.create(ctx.db);
 		const doomed = await apiKeyFactory.create(ctx.db, {
@@ -157,7 +157,11 @@ describe("organization deletion", () => {
 					.where(eq(apiKeyTable.id, id))
 			)[0]?.revokedAt;
 
-		expect(await revokedAtOf(doomed.id)).not.toBeNull();
+		const doomedRows = await ctx.db
+			.select({ id: apiKeyTable.id })
+			.from(apiKeyTable)
+			.where(eq(apiKeyTable.id, doomed.id));
+		expect(doomedRows).toEqual([]);
 		expect(await revokedAtOf(survivor.id)).toBeNull();
 	});
 });
