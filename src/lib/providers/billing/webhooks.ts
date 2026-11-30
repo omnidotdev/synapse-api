@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
+import { forget } from "lib/billing/lastKnownEntitlements";
 import { BILLING_WEBHOOK_SECRET } from "lib/config/env.config";
 import { dbPool } from "lib/db";
 import { userTable } from "lib/db/schema";
@@ -86,6 +87,7 @@ async function processWebhook(request: Request, signature?: string) {
       case "entitlement.updated":
       case "entitlement.deleted":
         billing.invalidateCache?.(body.entityType, body.entityId);
+        forget(body.entityType, body.entityId);
 
         if (body.featureKey === "tier" && body.entityType === "user") {
           const newTier =

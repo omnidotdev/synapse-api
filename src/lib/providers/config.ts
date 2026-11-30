@@ -3,10 +3,16 @@
  *
  * Both services reject unauthenticated service calls (401), so each config
  * carries its service key. Without the billing key, every entitlement lookup
- * silently failed and was treated as "no data" (plan checks fell back to the
- * persisted plan); without the authz key, every workspace permission check
- * threw.
+ * silently failed and was treated as "no data"; without the authz key, every
+ * workspace permission check threw.
  */
+
+/**
+ * How long a successful entitlement answer is reused. Short, so a downgrade or
+ * cancellation reaches the hot path within a minute even when its webhook is
+ * missed, rather than after the provider's 5 minute default
+ */
+export const BILLING_CACHE_TTL_MS = 60_000;
 
 /** Aether billing provider config, or the noop provider when unset */
 export const billingProviderConfig = (
@@ -19,6 +25,7 @@ export const billingProviderConfig = (
         baseUrl,
         appId: "synapse",
         serviceApiKey,
+        cacheTtlMs: BILLING_CACHE_TTL_MS,
       }
     : {};
 

@@ -42,6 +42,25 @@ const resolveKey = (key: string, secret?: string) =>
 
 const ctx = setupTestContext();
 
+/** Make Aether answer with these entitlements (null: no billing account) */
+const mockEntitlements = (entitlements: EntitlementsResponse | null) =>
+	spyOn(billing, "getEntitlementsResult").mockResolvedValue(
+		entitlements
+			? { status: "success", data: entitlements }
+			: { status: "not_found" },
+	);
+
+/** Make Aether unreachable, either erroring or throwing */
+const mockOutage = (mode: "error" | "throw" = "error") =>
+	mode === "error"
+		? spyOn(billing, "getEntitlementsResult").mockResolvedValue({
+				status: "unavailable",
+				error: "status 503",
+			})
+		: spyOn(billing, "getEntitlementsResult").mockRejectedValue(
+				new Error("aether down"),
+			);
+
 describe("POST /internal/resolve-key", () => {
 	test("returns 401 when gateway secret is missing", async () => {
 		const res = await resolveKey("synapse_fake");
@@ -175,12 +194,159 @@ describe("POST /internal/resolve-key", () => {
 			keyHint: hint,
 		});
 
+		const getEntitlementsSpy = mockEntitlements({
+			entitlements: [{ featureKey: "tier", value: "pro" }],
+		} as unknown as EntitlementsResponse);
+
 		const res = await resolveKey(raw, GATEWAY_SECRET);
 		expect(res.status).toBe(200);
 
 		const body = await res.json();
 		expect(body.plan).toBe("pro");
 		expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.pro);
+
+		getEntitlementsSpy.mockRestore();
+	});
+
+	test("a stale paid plan does not survive an outage with no recent answer", async () => {
+		const user = await userFactory.create(ctx.db, { plan: "pro" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+		});
+
+		for (const mode of ["error", "throw"] as const) {
+			const getEntitlementsSpy = mockOutage(mode);
+
+			const res = await resolveKey(raw, GATEWAY_SECRET);
+			expect(res.status).toBe(200);
+
+			const body = await res.json();
+			expect(body.plan).toBe("free");
+			expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.free);
+
+			getEntitlementsSpy.mockRestore();
+		}
+
+		// No Aether answer, so nothing is written back to the persisted plan
+		const [stored] = await ctx.db
+			.select({ plan: userTable.plan })
+			.from(userTable)
+			.where(eq(userTable.id, user.id));
+		expect(stored?.plan).toBe("pro");
+	});
+
+	test("an outage keeps the tier Aether last confirmed for the key", async () => {
+		const organizationId = crypto.randomUUID();
+		const user = await userFactory.create(ctx.db);
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+			organizationId,
+		});
+
+		const live = mockEntitlements({
+			entitlements: [{ featureKey: "tier", value: "pro" }],
+		} as unknown as EntitlementsResponse);
+		expect((await (await resolveKey(raw, GATEWAY_SECRET)).json()).plan).toBe(
+			"pro",
+		);
+		live.mockRestore();
+
+		const outage = mockOutage();
+		const body = await (await resolveKey(raw, GATEWAY_SECRET)).json();
+		expect(body.plan).toBe("pro");
+		expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.pro);
+		outage.mockRestore();
+	});
+
+	test("a definite downgrade replaces the remembered tier at once", async () => {
+		const organizationId = crypto.randomUUID();
+		const user = await userFactory.create(ctx.db);
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+			organizationId,
+		});
+
+		const paid = mockEntitlements({
+			entitlements: [{ featureKey: "tier", value: "team" }],
+		} as unknown as EntitlementsResponse);
+		await resolveKey(raw, GATEWAY_SECRET);
+		paid.mockRestore();
+
+		// The billing account is gone: a definite free answer
+		const downgraded = mockEntitlements(null);
+		expect((await (await resolveKey(raw, GATEWAY_SECRET)).json()).plan).toBe(
+			"free",
+		);
+		downgraded.mockRestore();
+
+		const outage = mockOutage();
+		expect((await (await resolveKey(raw, GATEWAY_SECRET)).json()).plan).toBe(
+			"free",
+		);
+		outage.mockRestore();
+	});
+
+	test("a plan saved only locally is not honored when Aether has no account", async () => {
+		const user = await userFactory.create(ctx.db, { plan: "pro" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+		});
+
+		const getEntitlementsSpy = mockEntitlements(null);
+
+		const body = await (await resolveKey(raw, GATEWAY_SECRET)).json();
+		expect(body.plan).toBe("free");
+		expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.free);
+
+		getEntitlementsSpy.mockRestore();
+	});
+
+	test("a live downgrade wins over the persisted plan and is written back", async () => {
+		const user = await userFactory.create(ctx.db, { plan: "pro" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+		});
+
+		const getEntitlementsSpy = mockEntitlements({
+			entitlements: [{ featureKey: "tier", value: "free" }],
+		} as unknown as EntitlementsResponse);
+
+		const res = await resolveKey(raw, GATEWAY_SECRET);
+		expect((await res.json()).plan).toBe("free");
+
+		// The backfill is fire-and-forget; poll briefly for it to land
+		let stored: string | undefined;
+		for (let i = 0; i < 20 && stored !== "free"; i++) {
+			const [row] = await ctx.db
+				.select({ plan: userTable.plan })
+				.from(userTable)
+				.where(eq(userTable.id, user.id));
+			stored = row?.plan;
+			if (stored !== "free") await Bun.sleep(25);
+		}
+		expect(stored).toBe("free");
+
+		getEntitlementsSpy.mockRestore();
 	});
 
 	test("returns 403 when BYOK key has byok_enabled entitlement set to 0", async () => {
@@ -204,7 +370,7 @@ describe("POST /internal/resolve-key", () => {
 		});
 
 		// Mock billing to return byok_enabled = 0
-		const getEntitlementsSpy = spyOn(billing, "getEntitlements").mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "free" },
 				{ featureKey: "byok_enabled", value: 0 },
@@ -241,7 +407,7 @@ describe("POST /internal/resolve-key", () => {
 		});
 
 		// Mock billing to return byok_enabled = 1
-		const getEntitlementsSpy = spyOn(billing, "getEntitlements").mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "free" },
 				{ featureKey: "byok_enabled", value: 1 },
@@ -351,7 +517,7 @@ describe("POST /internal/resolve-key", () => {
 			mode: "managed",
 		});
 
-		const getEntitlementsSpy = spyOn(billing, "getEntitlements").mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "free" },
 				{ featureKey: "managed_keys_enabled", value: 0 },
@@ -378,7 +544,7 @@ describe("POST /internal/resolve-key", () => {
 			mode: "managed",
 		});
 
-		const getEntitlementsSpy = spyOn(billing, "getEntitlements").mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "pro" },
 				{ featureKey: "managed_keys_enabled", value: 1 },
@@ -480,10 +646,7 @@ describe("POST /internal/resolve-key", () => {
 		// synced by Aether as overage_rate_cents:requests = 20 cents per 1K), so
 		// being over the 100,000 limit must NOT block; mock entitlements to assert
 		// the overage path without seeding 100k rows
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "pro" },
 				{ featureKey: "max_requests_per_month", value: 1 },
@@ -512,10 +675,7 @@ describe("POST /internal/resolve-key", () => {
 		});
 
 		// Entitlement caps at 1 request/month with no overage -> hard cap
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "free" },
 				{ featureKey: "max_requests_per_month", value: 1 },
@@ -546,10 +706,7 @@ describe("POST /internal/resolve-key", () => {
 
 		// Free has no payment method, so it hard-caps whatever rates are present,
 		// including the retired untyped overage_rate_per_1k still on old accounts
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "free" },
 				{ featureKey: "max_requests_per_month", value: 1 },
@@ -579,10 +736,7 @@ describe("POST /internal/resolve-key", () => {
 
 		// A paid tier whose typed rate is 0 sells no overage; the stale untyped
 		// key left on the account must not reopen it
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "pro" },
 				{ featureKey: "max_requests_per_month", value: 1 },
@@ -610,10 +764,7 @@ describe("POST /internal/resolve-key", () => {
 			mode: "byok",
 		});
 
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "team" },
 				{ featureKey: "max_requests_per_month", value: -1 },
@@ -685,7 +836,7 @@ describe("POST /internal/resolve-key (product-scoped keys)", () => {
 		const entityId = crypto.randomUUID();
 		const { raw } = await seedProductKey("facet", entityId);
 
-		const getEntitlementsSpy = spyOn(billing, "getEntitlements");
+		const getEntitlementsSpy = spyOn(billing, "getEntitlementsResult");
 
 		const res = await resolveKey(raw, GATEWAY_SECRET);
 		expect(res.status).toBe(200);
@@ -738,10 +889,7 @@ describe("POST /internal/resolve-key (product-scoped keys)", () => {
 				mode: "managed",
 			})),
 		);
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			billingAccountId: "ba_1",
 			entityType: "user",
 			entityId: user.identityProviderId,
@@ -761,10 +909,7 @@ describe("POST /internal/resolve-key (product-scoped keys)", () => {
 		const entityId = crypto.randomUUID();
 		const { user, raw } = await seedProductKey("facet", entityId);
 
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			billingAccountId: "ba_1",
 			entityType: "user",
 			entityId,
@@ -823,7 +968,7 @@ describe("POST /internal/resolve-key (workspace-billed direct keys)", () => {
 		const organizationId = crypto.randomUUID();
 		const { raw } = await seedWorkspaceKey(organizationId);
 
-		const getEntitlementsSpy = spyOn(billing, "getEntitlements");
+		const getEntitlementsSpy = spyOn(billing, "getEntitlementsResult");
 
 		const res = await resolveKey(raw, GATEWAY_SECRET);
 		expect(res.status).toBe(200);
@@ -848,10 +993,7 @@ describe("POST /internal/resolve-key (workspace-billed direct keys)", () => {
 		const organizationId = crypto.randomUUID();
 		const { user, raw } = await seedWorkspaceKey(organizationId);
 
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [{ featureKey: "tier", value: "pro" }],
 		} as unknown as EntitlementsResponse);
 
@@ -872,15 +1014,39 @@ describe("POST /internal/resolve-key (workspace-billed direct keys)", () => {
 		getEntitlementsSpy.mockRestore();
 	});
 
+	test("a workspace key never inherits its creator's personal plan", async () => {
+		const organizationId = crypto.randomUUID();
+		const user = await userFactory.create(ctx.db, { plan: "team" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+			mode: "byok",
+			organizationId,
+		});
+
+		// Aether unavailable with no remembered answer: the workspace gets free
+		// limits (a hard request cap, no overage), not the creator's team tier
+		const getEntitlementsSpy = mockOutage();
+
+		const res = await resolveKey(raw, GATEWAY_SECRET);
+		expect(res.status).toBe(200);
+
+		const body = await res.json();
+		expect(body.plan).toBe("free");
+		expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.free);
+
+		getEntitlementsSpy.mockRestore();
+	});
+
 	test("the monthly quota is shared across every key in the workspace", async () => {
 		const organizationId = crypto.randomUUID();
 		const first = await seedWorkspaceKey(organizationId);
 		const second = await seedWorkspaceKey(organizationId);
 
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "free" },
 				{ featureKey: "max_requests_per_month", value: 3 },
@@ -905,10 +1071,7 @@ describe("POST /internal/resolve-key (workspace-billed direct keys)", () => {
 		const { raw } = await seedWorkspaceKey(crypto.randomUUID());
 		const other = await seedWorkspaceKey(crypto.randomUUID());
 
-		const getEntitlementsSpy = spyOn(
-			billing,
-			"getEntitlements",
-		).mockResolvedValue({
+		const getEntitlementsSpy = mockEntitlements({
 			entitlements: [
 				{ featureKey: "tier", value: "free" },
 				{ featureKey: "max_requests_per_month", value: 3 },
