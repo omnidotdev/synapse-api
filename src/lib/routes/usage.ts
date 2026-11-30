@@ -19,7 +19,7 @@ import type { SelectUser } from "lib/db/schema";
  * account's token is refused rather than trusted until it expires. Returns
  * null when unauthenticated or when the account has been deleted
  */
-const resolveUserFromBearer = async (
+export const resolveUserFromBearer = async (
   authorization: string | null,
 ): Promise<SelectUser | null> => {
   const token = authorization?.split("Bearer ")[1];

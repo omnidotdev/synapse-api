@@ -15,7 +15,7 @@ import { handleUserDeleted } from "lib/idp/webhooks";
 import provisionKeyRoute from "lib/routes/provisionKey";
 import resolveKeyRoute from "lib/routes/resolveKey";
 import resolveProviderKeysRoute from "lib/routes/resolveProviderKeys";
-import usageRoute from "lib/routes/usage";
+import { resolveUserFromBearer } from "lib/routes/usage";
 import { upsertActiveUser } from "lib/users/activeUser";
 import { apiKeyFactory, providerKeyFactory, userFactory } from "test/factories";
 import {
@@ -169,17 +169,29 @@ describe("deleted accounts", () => {
     expect((await userRow(neverSeen))?.email).toBeNull();
   });
 
-  test("the usage routes refuse a deleted account's token", async () => {
+  test("the usage routes' token check refuses a deleted account", async () => {
+    // A live account resolves (userinfo vouches for the token)
+    const live = await resolveUserFromBearer(`Bearer ${TEST_TOKEN}`);
+    expect(live?.identityProviderId).toBe(TEST_USER.id);
+
     await handleUserDeleted({ eventType: "user.deleted", userId: TEST_USER.id });
-    const app = new Elysia().use(usageRoute);
-    const res = await app.handle(
-      new Request("http://test/usage/me", {
-        headers: { authorization: `Bearer ${TEST_TOKEN}` },
-      }),
-    );
-    // 503 when billing is unconfigured in this environment, never a 200
-    expect([401, 503]).toContain(res.status);
+
+    // The same, still-valid token now resolves to nobody (the route answers 401)
+    expect(await resolveUserFromBearer(`Bearer ${TEST_TOKEN}`)).toBeNull();
     expect((await userRow(TEST_USER.id))?.email).toBeNull();
+  });
+
+  test("the usage routes' token check consults the IDP, not just the signature", async () => {
+    const token = await generateTestToken({
+      sub: TEST_USER.id,
+      jti: crypto.randomUUID(),
+    });
+    mswServer.use(
+      http.get(`${AUTH_BASE_URL}/oauth2/userinfo`, () =>
+        HttpResponse.json({ error: "invalid_token" }, { status: 401 }),
+      ),
+    );
+    await expect(resolveUserFromBearer(`Bearer ${token}`)).rejects.toThrow();
   });
 
   test("key and provider-key resolution treat a tombstone as unknown", async () => {
