@@ -1,5 +1,5 @@
 import { useGenericAuth } from "@envelop/generic-auth";
-import { resolveAccessToken } from "@omnidotdev/providers/auth";
+import { resolveAccessToken } from "@omnidotdev/providers";
 import { QueryClient } from "@tanstack/query-core";
 import { GraphQLError } from "graphql";
 import ms from "ms";
