@@ -2,6 +2,10 @@ import { isWithinLimit } from "@omnidotdev/providers/billing";
 import { and, eq, isNull } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
+import {
+  readEntitlementFlag,
+  readEntitlementNumber,
+} from "lib/billing/entitlementValue";
 import { resolveEntitlements } from "lib/billing/lastKnownEntitlements";
 import { storedProductScope } from "lib/billing/productScope";
 import {
@@ -69,10 +73,8 @@ const checkMonthlyRequestQuota = (
       (e) => e.featureKey === REQUEST_OVERAGE_RATE_KEY,
     );
     const overageCentsPer1k =
-      overageEntitlement?.value !== undefined
-        ? Number(overageEntitlement.value)
-        : (PLAN_REQUEST_LIMITS[plan] ?? PLAN_REQUEST_LIMITS.free)
-            .overageCentsPer1k;
+      readEntitlementNumber(overageEntitlement?.value) ??
+      (PLAN_REQUEST_LIMITS[plan] ?? PLAN_REQUEST_LIMITS.free).overageCentsPer1k;
 
     if (overageCentsPer1k > 0) return null;
   }
@@ -231,7 +233,7 @@ const resolveKeyRoute = new Elysia().post(
         (e) => e.featureKey === "byok_enabled",
       );
 
-      if (byokEntitlement && Number(byokEntitlement.value) === 0) {
+      if (readEntitlementFlag(byokEntitlement?.value) === false) {
         set.status = 403;
         return { error: "byok_not_enabled" };
       }
@@ -245,7 +247,7 @@ const resolveKeyRoute = new Elysia().post(
         (e) => e.featureKey === "managed_keys_enabled",
       );
 
-      if (managedEntitlement && Number(managedEntitlement.value) === 0) {
+      if (readEntitlementFlag(managedEntitlement?.value) === false) {
         set.status = 403;
         return { error: "managed_keys_not_enabled" };
       }

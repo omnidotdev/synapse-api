@@ -1,3 +1,4 @@
+import { readEntitlementFlag } from "lib/billing/entitlementValue";
 import { billing } from "lib/providers";
 
 interface TenantContext {
@@ -48,9 +49,8 @@ const isAuditEnabled = async (context: TenantContext): Promise<boolean> => {
       (e) => e.featureKey === "audit_logs",
     );
 
-    if (entry?.value != null) {
-      return Number(entry.value) !== 0;
-    }
+    const enabled = readEntitlementFlag(entry?.value);
+    if (enabled !== undefined) return enabled;
   }
 
   // No entitlement info available, fail-open so audit trails persist

@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
+import { readEntitlementFlag } from "lib/billing/entitlementValue";
 import { GATEWAY_SECRET } from "lib/config/env.config";
 import { constantTimeEqual, decrypt } from "lib/crypto";
 import { dbPool } from "lib/db";
@@ -49,7 +50,7 @@ const resolveProviderKeysRoute = new Elysia().post(
       (e) => e.featureKey === "byok_enabled",
     );
 
-    if (byokEntitlement && Number(byokEntitlement.value) === 0) {
+    if (readEntitlementFlag(byokEntitlement?.value) === false) {
       set.status = 403;
       return { error: "byok_not_enabled" };
     }
