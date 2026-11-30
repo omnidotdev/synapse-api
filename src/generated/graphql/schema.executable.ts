@@ -114,7 +114,7 @@ const spec_apiKeyProvider = {
     }
   },
   extensions: {
-    oid: "16415",
+    oid: "16410",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -207,7 +207,7 @@ const workspaceCodec = recordCodec({
     }
   },
   extensions: {
-    oid: "16469",
+    oid: "16464",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -291,7 +291,7 @@ const spec_userPreference = {
     }
   },
   extensions: {
-    oid: "16456",
+    oid: "16451",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -397,7 +397,7 @@ const spec_providerKey = {
     }
   },
   extensions: {
-    oid: "16421",
+    oid: "16416",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -498,10 +498,20 @@ const spec_user = {
         canUpdate: true,
         isIndexed: false
       }
+    },
+    deleted_at: {
+      codec: TYPES.timestamptz,
+      extensions: {
+        __proto__: null,
+        canSelect: true,
+        canInsert: true,
+        canUpdate: true,
+        isIndexed: false
+      }
     }
   },
   extensions: {
-    oid: "16443",
+    oid: "16438",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -688,7 +698,7 @@ const spec_apiKey = {
     }
   },
   extensions: {
-    oid: "16402",
+    oid: "16397",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -848,7 +858,7 @@ const spec_usageEvent = {
     }
   },
   extensions: {
-    oid: "16431",
+    oid: "16426",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -2776,6 +2786,7 @@ type User implements Node {
   plan: String!
   createdAt: Datetime
   updatedAt: Datetime
+  deletedAt: Datetime
 
   """Reads and enables pagination through a set of \`ApiKey\`."""
   apiKeys(
@@ -4297,6 +4308,9 @@ export const objects = {
         return $record.get("avatar_url");
       },
       createdAt: ApiKeyProvider_createdAtPlan,
+      deletedAt($record) {
+        return $record.get("deleted_at");
+      },
       id($parent) {
         const specifier = nodeIdHandler_User.plan($parent);
         return lambda(specifier, nodeIdCodecs[nodeIdHandler_User.codec.name].encode);

@@ -120,8 +120,12 @@ describe("user.deleted", () => {
       userId: doomed.user.identityProviderId,
     });
 
-    expect(await rowsFor(ctx.db, doomed.user.id)).toEqual({
-      users: [],
+    const { users, ...rest } = await rowsFor(ctx.db, doomed.user.id);
+    // Only the tombstone remains: marked deleted, no personal data
+    expect(users).toHaveLength(1);
+    expect(users[0]?.deletedAt).not.toBeNull();
+    expect(users[0]).toMatchObject({ email: null, name: null, avatarUrl: null });
+    expect(rest).toEqual({
       apiKeys: [],
       providerKeys: [],
       usage: [],
@@ -132,7 +136,6 @@ describe("user.deleted", () => {
     const after = await tableCounts(ctx.db);
     expect(after).toEqual({
       ...before,
-      user: before.user - 1,
       apiKey: before.apiKey - 1,
       apiKeyProvider: before.apiKeyProvider - 1,
       providerKey: before.providerKey - 1,
@@ -170,8 +173,12 @@ describe("user.deleted", () => {
         type: "idp_webhook_processed",
         event: "user.deleted",
         userId: doomed.user.identityProviderId,
-        userFound: false,
+        userFound: true,
         apiKeysRevoked: 0,
+        apiKeysDeleted: 0,
+        usageEventsDeleted: 0,
+        providerKeysDeleted: 0,
+        preferencesDeleted: 0,
       });
       expect(JSON.stringify(receipt)).not.toContain("@");
     } finally {
@@ -255,11 +262,18 @@ describe("user.deleted", () => {
       userId: doomed.user.identityProviderId,
     };
 
-    // Make the erase fail after the revoke has committed
-    const transaction = spyOn(
-      (await import("lib/db")).dbPool,
-      "transaction",
-    ).mockRejectedValueOnce(new Error("connection lost"));
+    // Make the erase (the second transaction) fail after the tombstone and
+    // revoke step has committed
+    const { dbPool } = await import("lib/db");
+    const original = dbPool.transaction.bind(dbPool);
+    let calls = 0;
+    const transaction = spyOn(dbPool, "transaction").mockImplementation(((
+      ...args: Parameters<typeof dbPool.transaction>
+    ) => {
+      calls += 1;
+      if (calls === 2) return Promise.reject(new Error("connection lost"));
+      return original(...args);
+    }) as typeof dbPool.transaction);
     await expect(handleUserDeleted(payload)).rejects.toThrow();
     transaction.mockRestore();
 
@@ -268,11 +282,15 @@ describe("user.deleted", () => {
       .from(apiKeyTable)
       .where(eq(apiKeyTable.id, doomed.key.id));
     expect(key?.revokedAt).not.toBeNull();
+    // The tombstone committed with the revoke, so tokens are already refused
+    const { users } = await rowsFor(ctx.db, doomed.user.id);
+    expect(users[0]?.deletedAt).not.toBeNull();
+    expect(users[0]?.email).toBeNull();
 
     // The retry finds nothing left to revoke but still evicts the key
     const evicted = captureEvictions();
     await handleUserDeleted(payload);
-    expect((await rowsFor(ctx.db, doomed.user.id)).users).toEqual([]);
+    expect((await rowsFor(ctx.db, doomed.user.id)).users[0]?.deletedAt).not.toBeNull();
     const deadline = Date.now() + 2_000;
     while (evicted.length < 1 && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -391,7 +409,45 @@ describe("IDP webhook receiver", () => {
     });
 
     expect(res.status).toBe(200);
-    expect((await rowsFor(ctx.db, doomed.user.id)).users).toEqual([]);
+    expect((await rowsFor(ctx.db, doomed.user.id)).users[0]?.deletedAt).not.toBeNull();
+  });
+
+  test("answers 500 when the erase fails, so the bus retries", async () => {
+    captureEvictions();
+    const doomed = await seedPerson(ctx.db);
+    const transaction = spyOn(
+      (await import("lib/db")).dbPool,
+      "transaction",
+    ).mockRejectedValue(new Error("connection lost"));
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await post({
+        eventType: "user.deleted",
+        userId: doomed.user.identityProviderId,
+      });
+      expect(res.status).toBe(500);
+    } finally {
+      transaction.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  test("refuses an unparseable body with 400", async () => {
+    const raw = "{not json";
+    const signature = createHmac("sha256", AUTH_WEBHOOK_SECRET ?? "")
+      .update(raw)
+      .digest("hex");
+    const res = await idpWebhook.handle(
+      new Request("http://localhost/idp", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-idp-signature": signature,
+        },
+        body: raw,
+      }),
+    );
+    expect(res.status).toBe(400);
   });
 
   test("refuses a malformed id without touching anything", async () => {

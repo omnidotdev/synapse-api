@@ -1,14 +1,16 @@
 import { useGenericAuth } from "@envelop/generic-auth";
 import { resolveAccessToken } from "@omnidotdev/providers/auth";
 import { QueryClient } from "@tanstack/query-core";
+import { GraphQLError } from "graphql";
 import ms from "ms";
 
 import { AUTH_BASE_URL } from "lib/config/env.config";
 import { encrypt } from "lib/crypto";
-import { providerKeyTable, userTable } from "lib/db/schema";
+import { providerKeyTable } from "lib/db/schema";
+import { upsertActiveUser } from "lib/users/activeUser";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
-import type { InsertUser, SelectUser } from "lib/db/schema";
+import type { SelectUser } from "lib/db/schema";
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
 
 class AuthenticationError extends Error {
@@ -21,15 +23,31 @@ class AuthenticationError extends Error {
   }
 }
 
+/** Thrown for a token whose account has been deleted */
+class DeletedAccountError extends Error {}
+
+/**
+ * Every token (JWT or opaque) is checked against the IDP's userinfo endpoint,
+ * so a revoked grant, a banned account, or a deleted account stops resolving.
+ * The claims are cached briefly per token; the short window bounds how long a
+ * revocation can lag, and deleted accounts are refused on every request by the
+ * tombstone check regardless of the cache
+ */
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: false,
-      staleTime: ms("2m"),
-      gcTime: ms("5m"),
+      staleTime: ms("30s"),
+      gcTime: ms("2m"),
     },
   },
 });
+
+/** The 401 a deleted account's token gets, whatever the operation */
+const deletedAccountError = () =>
+  new GraphQLError("Unauthorized", {
+    extensions: { code: "UNAUTHENTICATED", http: { status: 401 } },
+  });
 
 /**
  * Validate user session and resolve user if successful.
@@ -69,25 +87,14 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
       );
     }
 
-    const insertedUser: InsertUser = {
+    const user = await upsertActiveUser(ctx.db, {
       identityProviderId: claims.sub,
       email: claims.email ?? "",
       name: claims.name ?? "",
-    };
+    });
 
-    const { identityProviderId, ...rest } = insertedUser;
-
-    const [user] = await ctx.db
-      .insert(userTable)
-      .values(insertedUser)
-      .onConflictDoUpdate({
-        target: userTable.identityProviderId,
-        set: {
-          ...rest,
-          updatedAt: new Date().toISOString(),
-        },
-      })
-      .returning();
+    // A deleted account's token is refused outright, never re-saved
+    if (!user) throw new DeletedAccountError();
 
     // Ensure every user has omni_credits provisioned by default.
     // Uses empty sentinel, no real key needed, Synapse manages routing.
@@ -103,6 +110,13 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
 
     return user;
   } catch (err) {
+    if (err instanceof DeletedAccountError) {
+      console.warn(
+        "[Auth] DELETED_ACCOUNT: token for a deleted account refused",
+      );
+      throw deletedAccountError();
+    }
+
     if (err instanceof AuthenticationError) {
       console.error(`[Auth] ${err.code}: ${err.message}`);
     } else {

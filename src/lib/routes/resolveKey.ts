@@ -137,7 +137,9 @@ const resolveKeyRoute = new Elysia().post(
       .where(eq(userTable.id, apiKey.userId))
       .limit(1);
 
-    if (!user) {
+    // A deleted account's keys are revoked, but refuse here too in case one
+    // survived (defense in depth)
+    if (!user || user.deletedAt) {
       set.status = 404;
       return { error: "user_not_found" };
     }

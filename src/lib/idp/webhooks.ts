@@ -13,7 +13,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
 import { AUTH_WEBHOOK_SECRET } from "lib/config/env.config";
@@ -198,9 +198,10 @@ const billsWorkspace = (key: {
 /**
  * Handle account deletion.
  *
- * Revokes all of the person's API keys right away in their own committed
- * step, so they stop authenticating even if the erase fails and is retried.
- * Then, in one transaction:
+ * First, in its own committed step, marks the account deleted (`deleted_at`),
+ * clears its email, name, and avatar, and revokes all of its API keys: from
+ * then on any token for the account is refused and its keys stop working,
+ * even if the erase below fails and is retried. Then, in one transaction:
  * - provider keys (third-party secrets) and preferences are hard deleted
  * - keys billed to the person (legacy direct keys, product keys billed to the
  *   user) are hard deleted with their usage events
@@ -208,9 +209,9 @@ const billsWorkspace = (key: {
  *   because that usage is the surviving workspace's: it counts toward the
  *   workspace's monthly allowance and feeds billing reconciliation, so
  *   erasing it would hand back quota and break the ledger
- * - the user row is deleted when nothing references it, otherwise kept as a
- *   tombstone with email, name, and avatar cleared (the usage foreign keys
- *   need the row), so no personal data remains either way
+ * - the user row is kept as that tombstone (opaque IDP id, plan, deleted_at,
+ *   no personal data): it holds the usage foreign keys and is what makes a
+ *   still-valid token for the account get refused instead of re-creating it
  * Every key of the person is evicted from the gateway, so a retry after a
  * crash still evicts what an earlier attempt revoked
  */
@@ -232,19 +233,32 @@ export const handleUserDeleted = async (
     preferences: 0,
     apiKeysDeleted: 0,
     apiKeysKept: 0,
-    userDeleted: false,
-    userScrubbed: false,
   };
 
   if (user) {
-    // Step 1, committed on its own: the keys stop working now
-    const revokedKeys = await dbPool
-      .update(apiKeyTable)
-      .set({ revokedAt: new Date().toISOString() })
-      .where(
-        and(eq(apiKeyTable.userId, user.id), isNull(apiKeyTable.revokedAt)),
-      )
-      .returning({ keyHash: apiKeyTable.keyHash });
+    // Step 1, committed on its own: the account is marked deleted (its tokens
+    // are refused from here on), its personal data cleared, and its keys stop
+    // working now
+    const revokedKeys = await dbPool.transaction(async (tx) => {
+      const now = new Date().toISOString();
+      await tx
+        .update(userTable)
+        .set({
+          deletedAt: sql`coalesce(${userTable.deletedAt}, ${now})`,
+          email: null,
+          name: null,
+          avatarUrl: null,
+          updatedAt: now,
+        })
+        .where(eq(userTable.id, user.id));
+      return tx
+        .update(apiKeyTable)
+        .set({ revokedAt: now })
+        .where(
+          and(eq(apiKeyTable.userId, user.id), isNull(apiKeyTable.revokedAt)),
+        )
+        .returning({ keyHash: apiKeyTable.keyHash });
+    });
     revokedCount = revokedKeys.length;
     evictKeys(revokedKeys.map((k) => k.keyHash));
 
@@ -291,30 +305,7 @@ export const handleUserDeleted = async (
               .returning({ id: apiKeyTable.id })
           : [];
 
-      const [stillReferenced] = await tx
-        .select({ id: usageEventTable.id })
-        .from(usageEventTable)
-        .where(eq(usageEventTable.userId, user.id))
-        .limit(1);
       const keysKept = keys.length - apiKeys.length;
-
-      let userDeleted = false;
-      let userScrubbed = false;
-      if (keysKept === 0 && !stillReferenced) {
-        await tx.delete(userTable).where(eq(userTable.id, user.id));
-        userDeleted = true;
-      } else {
-        await tx
-          .update(userTable)
-          .set({
-            email: null,
-            name: null,
-            avatarUrl: null,
-            updatedAt: new Date().toISOString(),
-          })
-          .where(eq(userTable.id, user.id));
-        userScrubbed = true;
-      }
 
       return {
         keyHashes: keys.map((k) => k.keyHash),
@@ -324,8 +315,6 @@ export const handleUserDeleted = async (
           preferences: preferences.length,
           apiKeysDeleted: apiKeys.length,
           apiKeysKept: keysKept,
-          userDeleted,
-          userScrubbed,
         },
       };
     });
@@ -349,8 +338,7 @@ export const handleUserDeleted = async (
       usageEventsDeleted: erased.usageEvents,
       providerKeysDeleted: erased.providerKeys,
       preferencesDeleted: erased.preferences,
-      userDeleted: erased.userDeleted,
-      userScrubbed: erased.userScrubbed,
+      userTombstoned: !!user,
       timestamp: new Date().toISOString(),
     }),
   );
@@ -393,7 +381,13 @@ const idpWebhook = new Elysia().post(
         return { error: "Missing signature" };
       }
 
-      const body = JSON.parse(rawBody) as IDPWebhookPayload;
+      let body: IDPWebhookPayload;
+      try {
+        body = JSON.parse(rawBody) as IDPWebhookPayload;
+      } catch {
+        set.status = 400;
+        return { error: "Invalid payload" };
+      }
 
       // Ids are UUID columns: refuse a malformed one up front instead of
       // failing the query on every retry

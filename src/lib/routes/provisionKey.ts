@@ -6,10 +6,12 @@ import { parseProductScope } from "lib/billing/productScope";
 import { GATEWAY_SECRET } from "lib/config/env.config";
 import { constantTimeEqual, generateApiKey } from "lib/crypto";
 import { dbPool } from "lib/db";
-import { apiKeyTable, userTable } from "lib/db/schema";
+import { apiKeyTable } from "lib/db/schema";
+import { upsertActiveUser } from "lib/users/activeUser";
 
 import type { ProductScope } from "lib/billing/productScope";
 import type { PlanTier } from "lib/config/plans.config";
+import type { userTable } from "lib/db/schema";
 
 const DEFAULT_KEY_SOURCE = "Managed";
 
@@ -169,40 +171,29 @@ const provisionKeyRoute = new Elysia().post(
 
     const scope = parsedScope.scope;
 
-    // Upsert user via identityProviderId (same pattern as auth plugin)
-    const insertedUser = {
-      identityProviderId: body.identityProviderId,
-      ...(body.email && { email: body.email }),
-      ...(body.name && { name: body.name }),
-    };
-
-    const { identityProviderId, ...rest } = insertedUser;
-
-    let user: typeof userTable.$inferSelect | undefined;
+    // Upsert user via identityProviderId (same pattern as auth plugin). A
+    // deleted account is never re-created or re-filled, and gets no key
+    let user: typeof userTable.$inferSelect | null = null;
     try {
-      [user] = await dbPool
-        .insert(userTable)
-        .values(insertedUser)
-        .onConflictDoUpdate({
-          target: userTable.identityProviderId,
-          set: {
-            ...rest,
-            updatedAt: new Date().toISOString(),
-          },
-        })
-        .returning();
+      user = await upsertActiveUser(dbPool, {
+        identityProviderId: body.identityProviderId,
+        ...(body.email && { email: body.email }),
+        ...(body.name && { name: body.name }),
+      });
     } catch (err) {
       // Never leak a raw DB error to the caller; log server-side only
       console.error(
         `[provision-managed-key] user upsert failed: ${
-          err instanceof Error ? err.message : "unknown error"
+          err instanceof Error ? err.name : "unknown error"
         }`,
       );
+      set.status = 500;
+      return { error: "provisioning failed" };
     }
 
     if (!user) {
-      set.status = 500;
-      return { error: "provisioning failed" };
+      set.status = 410;
+      return { error: "account_deleted" };
     }
 
     // Check api_access before minting, against the product and entity the key

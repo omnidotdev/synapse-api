@@ -36,7 +36,7 @@ const resolveProviderKeysRoute = new Elysia().post(
       .where(eq(userTable.identityProviderId, body.identityProviderId))
       .limit(1);
 
-    if (!user) {
+    if (!user || user.deletedAt) {
       return { providerKeys: [], defaultProvider: null };
     }
 
