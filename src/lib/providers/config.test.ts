@@ -1,6 +1,10 @@
 import { describe, expect, it } from "bun:test";
 
-import { authzProviderConfig, billingProviderConfig } from "./config";
+import {
+  BILLING_CACHE_TTL_MS,
+  authzProviderConfig,
+  billingProviderConfig,
+} from "./config";
 
 describe("billingProviderConfig", () => {
   it("authenticates to Aether with the service key", () => {
@@ -9,7 +13,13 @@ describe("billingProviderConfig", () => {
       baseUrl: "https://billing",
       appId: "synapse",
       serviceApiKey: "svc",
+      cacheTtlMs: BILLING_CACHE_TTL_MS,
     });
+  });
+
+  it("keeps entitlement answers for at most a minute", () => {
+    expect(BILLING_CACHE_TTL_MS).toBeGreaterThanOrEqual(30_000);
+    expect(BILLING_CACHE_TTL_MS).toBeLessThanOrEqual(60_000);
   });
 
   it("falls back to the noop provider without a base URL", () => {

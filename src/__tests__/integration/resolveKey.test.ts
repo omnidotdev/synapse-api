@@ -175,12 +175,87 @@ describe("POST /internal/resolve-key", () => {
 			keyHint: hint,
 		});
 
+		const getEntitlementsSpy = spyOn(billing, "getEntitlements").mockResolvedValue({
+			entitlements: [{ featureKey: "tier", value: "pro" }],
+		} as unknown as EntitlementsResponse);
+
 		const res = await resolveKey(raw, GATEWAY_SECRET);
 		expect(res.status).toBe(200);
 
 		const body = await res.json();
 		expect(body.plan).toBe("pro");
 		expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.pro);
+
+		getEntitlementsSpy.mockRestore();
+	});
+
+	test("a stale paid plan does not survive an Aether outage", async () => {
+		const user = await userFactory.create(ctx.db, { plan: "pro" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+		});
+
+		for (const outage of [
+			() => Promise.resolve(null),
+			() => Promise.reject(new Error("aether down")),
+		]) {
+			const getEntitlementsSpy = spyOn(
+				billing,
+				"getEntitlements",
+			).mockImplementation(outage);
+
+			const res = await resolveKey(raw, GATEWAY_SECRET);
+			expect(res.status).toBe(200);
+
+			const body = await res.json();
+			expect(body.plan).toBe("free");
+			expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.free);
+
+			getEntitlementsSpy.mockRestore();
+		}
+
+		// No live answer, so nothing is written back to the persisted plan
+		const [stored] = await ctx.db
+			.select({ plan: userTable.plan })
+			.from(userTable)
+			.where(eq(userTable.id, user.id));
+		expect(stored?.plan).toBe("pro");
+	});
+
+	test("a live downgrade wins over the persisted plan and is written back", async () => {
+		const user = await userFactory.create(ctx.db, { plan: "pro" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+		});
+
+		const getEntitlementsSpy = spyOn(billing, "getEntitlements").mockResolvedValue({
+			entitlements: [{ featureKey: "tier", value: "free" }],
+		} as unknown as EntitlementsResponse);
+
+		const res = await resolveKey(raw, GATEWAY_SECRET);
+		expect((await res.json()).plan).toBe("free");
+
+		// The backfill is fire-and-forget; poll briefly for it to land
+		let stored: string | undefined;
+		for (let i = 0; i < 20 && stored !== "free"; i++) {
+			const [row] = await ctx.db
+				.select({ plan: userTable.plan })
+				.from(userTable)
+				.where(eq(userTable.id, user.id));
+			stored = row?.plan;
+			if (stored !== "free") await Bun.sleep(25);
+		}
+		expect(stored).toBe("free");
+
+		getEntitlementsSpy.mockRestore();
 	});
 
 	test("returns 403 when BYOK key has byok_enabled entitlement set to 0", async () => {
@@ -868,6 +943,36 @@ describe("POST /internal/resolve-key (workspace-billed direct keys)", () => {
 			.from(userTable)
 			.where(eq(userTable.id, user.id));
 		expect(stored?.plan).toBe(user.plan);
+
+		getEntitlementsSpy.mockRestore();
+	});
+
+	test("a workspace key never inherits its creator's personal plan", async () => {
+		const organizationId = crypto.randomUUID();
+		const user = await userFactory.create(ctx.db, { plan: "team" });
+		const { raw, hash, hint } = generateApiKey();
+
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			keyHash: hash,
+			keyHint: hint,
+			mode: "byok",
+			organizationId,
+		});
+
+		// Aether unavailable: the workspace gets free limits (a hard request cap,
+		// no overage), not the creator's personal team tier
+		const getEntitlementsSpy = spyOn(
+			billing,
+			"getEntitlements",
+		).mockResolvedValue(null);
+
+		const res = await resolveKey(raw, GATEWAY_SECRET);
+		expect(res.status).toBe(200);
+
+		const body = await res.json();
+		expect(body.plan).toBe("free");
+		expect(body.rateLimits).toEqual(PLAN_RATE_LIMITS.free);
 
 		getEntitlementsSpy.mockRestore();
 	});
