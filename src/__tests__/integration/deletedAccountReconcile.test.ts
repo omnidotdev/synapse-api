@@ -17,6 +17,7 @@ import {
   apiKeyFactory,
   providerKeyFactory,
   userFactory,
+  workspaceFactory,
 } from "test/factories";
 import { setupTestContext } from "test/setup/testContext";
 
@@ -267,6 +268,15 @@ describe("leftover sweep", () => {
       }),
       apiKeyFactory.create(ctx.db, {
         userId: user.id,
+        workspaceId: (
+          await workspaceFactory.create(ctx.db, {
+            organizationId: crypto.randomUUID(),
+          })
+        ).id,
+        revokedAt,
+      }),
+      apiKeyFactory.create(ctx.db, {
+        userId: user.id,
         appId: "facet",
         billingEntityType: "organization",
         billingEntityId: crypto.randomUUID(),
@@ -294,7 +304,7 @@ describe("leftover sweep", () => {
       .select()
       .from(apiKeyTable)
       .where(eq(apiKeyTable.userId, user.id));
-    expect(kept).toHaveLength(2);
+    expect(kept).toHaveLength(3);
   });
 });
 

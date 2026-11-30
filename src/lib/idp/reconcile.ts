@@ -145,7 +145,7 @@ export const reconcileDeletedUsers = async ({
   erase = (userId: string) =>
     handleUserDeleted({ eventType: "user.deleted", userId }),
   batchSize = BATCH_SIZE,
-  guard = withinErasureGuard,
+  guard = (missing, answered) => withinErasureGuard(missing, answered),
 }: {
   lookup: ExistenceLookup;
   apply: boolean;
@@ -156,7 +156,7 @@ export const reconcileDeletedUsers = async ({
    * Decides from the full scan whether the missing accounts may be erased.
    * The hand-run script passes a guard that always allows
    */
-  guard?: (missing: number, checked: number) => boolean;
+  guard?: (missing: number, answered: number, missingIds: string[]) => boolean;
 }): Promise<ReconcileResult> => {
   const result: ReconcileResult = {
     checked: 0,
@@ -169,6 +169,8 @@ export const reconcileDeletedUsers = async ({
   };
 
   let after: string | null = null;
+  // Ids the IDP actually answered for (the guard's share is measured on these)
+  let answered = 0;
   for (;;) {
     const page = await db
       .select({ identityProviderId: userTable.identityProviderId })
@@ -204,15 +206,16 @@ export const reconcileDeletedUsers = async ({
       continue;
     }
 
+    answered += ids.length;
     result.missing.push(...missing);
   }
 
   // Decide from the complete scan, before erasing anything
   if (apply && result.missing.length > 0) {
-    if (!guard(result.missing.length, result.checked)) {
+    if (!guard(result.missing.length, answered, result.missing)) {
       result.guardTripped = true;
       console.error(
-        `[reconcile] ${result.missing.length} of ${result.checked} accounts reported missing, above the automatic limit; nothing erased, run the reconcile script after checking`,
+        `[reconcile] ${result.missing.length} of ${answered} answered accounts reported missing, refused by the erasure guard; nothing erased, run the reconcile script after checking`,
       );
     } else {
       for (const id of result.missing) {
