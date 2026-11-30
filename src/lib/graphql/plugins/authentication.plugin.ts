@@ -27,18 +27,18 @@ class AuthenticationError extends Error {
 class DeletedAccountError extends Error {}
 
 /**
- * Every token (JWT or opaque) is checked against the IDP's userinfo endpoint,
- * so a revoked grant, a banned account, or a deleted account stops resolving.
- * The claims are cached briefly per token; the short window bounds how long a
- * revocation can lag, and deleted accounts are refused on every request by the
- * tombstone check regardless of the cache
+ * Every token (JWT or opaque) is checked against the IDP's userinfo endpoint
+ * (a JWT is also verified against the JWKS), so a token the IDP no longer
+ * honors stops resolving. The claims are cached per token for 30 seconds;
+ * deleted accounts are refused on every request by the tombstone check
+ * regardless of the cache
  */
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: false,
       staleTime: ms("30s"),
-      gcTime: ms("2m"),
+      gcTime: ms("1m"),
     },
   },
 });
@@ -69,7 +69,9 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
     }
 
     // Resolve token (JWT or opaque) into user claims via providers
-    const claims = await queryClient.ensureQueryData({
+    // fetchQuery honors staleTime (ensureQueryData would serve the cached
+    // claims until garbage collection)
+    const claims = await queryClient.fetchQuery({
       queryKey: ["UserInfo", { accessToken }],
       queryFn: () =>
         resolveAccessToken(accessToken, {

@@ -244,14 +244,17 @@ describe("user.deleted", () => {
     );
   });
 
-  test("an unknown user changes nothing", async () => {
+  test("an unknown user only gains a tombstone, nothing else changes", async () => {
     await seedPerson(ctx.db);
     const before = await tableCounts(ctx.db);
     await handleUserDeleted({
       eventType: "user.deleted",
       userId: crypto.randomUUID(),
     });
-    expect(await tableCounts(ctx.db)).toEqual(before);
+    expect(await tableCounts(ctx.db)).toEqual({
+      ...before,
+      user: before.user + 1,
+    });
   });
 
   test("a failed erase leaves the keys revoked and retries cleanly", async () => {
@@ -415,10 +418,17 @@ describe("IDP webhook receiver", () => {
   test("answers 500 when the erase fails, so the bus retries", async () => {
     captureEvictions();
     const doomed = await seedPerson(ctx.db);
-    const transaction = spyOn(
-      (await import("lib/db")).dbPool,
-      "transaction",
-    ).mockRejectedValue(new Error("connection lost"));
+    // Fail only the erase (the second transaction), after the tombstone step
+    const { dbPool } = await import("lib/db");
+    const original = dbPool.transaction.bind(dbPool);
+    let calls = 0;
+    const transaction = spyOn(dbPool, "transaction").mockImplementation(((
+      ...args: Parameters<typeof dbPool.transaction>
+    ) => {
+      calls += 1;
+      if (calls === 2) return Promise.reject(new Error("connection lost"));
+      return original(...args);
+    }) as typeof dbPool.transaction);
     const error = spyOn(console, "error").mockImplementation(() => {});
     try {
       const res = await post({

@@ -10,10 +10,14 @@ import { HttpResponse, http } from "msw";
 
 import { AUTH_BASE_URL } from "lib/config/env.config";
 import { providerKeyTable, userTable } from "lib/db/schema";
+import { generateApiKey } from "lib/crypto";
 import { handleUserDeleted } from "lib/idp/webhooks";
 import provisionKeyRoute from "lib/routes/provisionKey";
+import resolveKeyRoute from "lib/routes/resolveKey";
+import resolveProviderKeysRoute from "lib/routes/resolveProviderKeys";
+import usageRoute from "lib/routes/usage";
 import { upsertActiveUser } from "lib/users/activeUser";
-import { userFactory } from "test/factories";
+import { apiKeyFactory, providerKeyFactory, userFactory } from "test/factories";
 import {
   generateTestToken,
   mswServer,
@@ -106,7 +110,10 @@ describe("deleted accounts", () => {
         name: "Back Again",
       }),
     ).toBeNull();
-    expect((await userRow(deleted.identityProviderId))?.email).toBeNull();
+    const after = await userRow(deleted.identityProviderId);
+    expect(after?.email).toBeNull();
+    expect(after?.name).toBeNull();
+    expect(after?.updatedAt).toBe(deleted.updatedAt);
   });
 
   test("a product cannot provision a key for a deleted account", async () => {
@@ -133,5 +140,80 @@ describe("deleted accounts", () => {
 
     expect(res.status).toBe(410);
     expect((await userRow(deleted.identityProviderId))?.email).toBeNull();
+  });
+
+  test("an account Synapse never saw is tombstoned and cannot be created later", async () => {
+    const neverSeen = crypto.randomUUID();
+    await handleUserDeleted({ eventType: "user.deleted", userId: neverSeen });
+
+    const row = await userRow(neverSeen);
+    expect(row?.deletedAt).not.toBeNull();
+    expect(row?.email).toBeNull();
+
+    const app = new Elysia().use(provisionKeyRoute);
+    const res = await app.handle(
+      new Request("http://test/internal/provision-managed-key", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-gateway-secret": "test-gateway-secret",
+        },
+        body: JSON.stringify({
+          identityProviderId: neverSeen,
+          email: "new@example.com",
+          name: "New",
+        }),
+      }),
+    );
+    expect(res.status).toBe(410);
+    expect((await userRow(neverSeen))?.email).toBeNull();
+  });
+
+  test("the usage routes refuse a deleted account's token", async () => {
+    await handleUserDeleted({ eventType: "user.deleted", userId: TEST_USER.id });
+    const app = new Elysia().use(usageRoute);
+    const res = await app.handle(
+      new Request("http://test/usage/me", {
+        headers: { authorization: `Bearer ${TEST_TOKEN}` },
+      }),
+    );
+    // 503 when billing is unconfigured in this environment, never a 200
+    expect([401, 503]).toContain(res.status);
+    expect((await userRow(TEST_USER.id))?.email).toBeNull();
+  });
+
+  test("key and provider-key resolution treat a tombstone as unknown", async () => {
+    const user = await userFactory.create(ctx.db);
+    const { raw, hash, hint } = generateApiKey();
+    await apiKeyFactory.create(ctx.db, {
+      userId: user.id,
+      keyHash: hash,
+      keyHint: hint,
+    });
+    await providerKeyFactory.create(ctx.db, { userId: user.id });
+    // Tombstone without the erase, as if a key survived it
+    await ctx.db
+      .update(userTable)
+      .set({ deletedAt: new Date().toISOString(), email: null, name: null })
+      .where(eq(userTable.id, user.id));
+
+    const gateway = { "content-type": "application/json", "x-gateway-secret": "test-gateway-secret" };
+    const keyRes = await new Elysia().use(resolveKeyRoute).handle(
+      new Request("http://test/internal/resolve-key", {
+        method: "POST",
+        headers: gateway,
+        body: JSON.stringify({ key: raw }),
+      }),
+    );
+    expect(keyRes.status).toBe(404);
+
+    const providerRes = await new Elysia().use(resolveProviderKeysRoute).handle(
+      new Request("http://test/internal/resolve-provider-keys", {
+        method: "POST",
+        headers: gateway,
+        body: JSON.stringify({ identityProviderId: user.identityProviderId }),
+      }),
+    );
+    expect((await providerRes.json()).providerKeys).toEqual([]);
   });
 });

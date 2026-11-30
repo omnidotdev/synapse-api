@@ -220,11 +220,44 @@ export const handleUserDeleted = async (
 ): Promise<void> => {
   const { userId: identityProviderId } = payload;
 
-  const [user] = await dbPool
-    .select({ id: userTable.id })
-    .from(userTable)
-    .where(eq(userTable.identityProviderId, identityProviderId))
-    .limit(1);
+  // Step 1, committed on its own: the account is marked deleted (its tokens
+  // are refused from here on), its personal data cleared, and its keys stop
+  // working now. An upsert, so an account Synapse never saw also gets a
+  // tombstone (nothing can create it later), and the unique index settles a
+  // race with a first sign-in: either way the row ends up tombstoned
+  const { user, wasKnown, revokedKeys } = await dbPool.transaction(
+    async (tx) => {
+      const now = new Date().toISOString();
+      const [existing] = await tx
+        .select({ id: userTable.id })
+        .from(userTable)
+        .where(eq(userTable.identityProviderId, identityProviderId))
+        .limit(1);
+      const [row] = await tx
+        .insert(userTable)
+        .values({ identityProviderId, deletedAt: now })
+        .onConflictDoUpdate({
+          target: userTable.identityProviderId,
+          set: {
+            deletedAt: sql`coalesce(${userTable.deletedAt}, ${now})`,
+            email: null,
+            name: null,
+            avatarUrl: null,
+            updatedAt: now,
+          },
+        })
+        .returning({ id: userTable.id });
+      if (!row) throw new Error("Tombstone upsert returned no row");
+      const revoked = await tx
+        .update(apiKeyTable)
+        .set({ revokedAt: now })
+        .where(
+          and(eq(apiKeyTable.userId, row.id), isNull(apiKeyTable.revokedAt)),
+        )
+        .returning({ keyHash: apiKeyTable.keyHash });
+      return { user: row, wasKnown: !!existing, revokedKeys: revoked };
+    },
+  );
 
   let revokedCount = 0;
   let erased = {
@@ -235,95 +268,70 @@ export const handleUserDeleted = async (
     apiKeysKept: 0,
   };
 
-  if (user) {
-    // Step 1, committed on its own: the account is marked deleted (its tokens
-    // are refused from here on), its personal data cleared, and its keys stop
-    // working now
-    const revokedKeys = await dbPool.transaction(async (tx) => {
-      const now = new Date().toISOString();
-      await tx
-        .update(userTable)
-        .set({
-          deletedAt: sql`coalesce(${userTable.deletedAt}, ${now})`,
-          email: null,
-          name: null,
-          avatarUrl: null,
-          updatedAt: now,
-        })
-        .where(eq(userTable.id, user.id));
-      return tx
-        .update(apiKeyTable)
-        .set({ revokedAt: now })
-        .where(
-          and(eq(apiKeyTable.userId, user.id), isNull(apiKeyTable.revokedAt)),
-        )
-        .returning({ keyHash: apiKeyTable.keyHash });
-    });
-    revokedCount = revokedKeys.length;
-    evictKeys(revokedKeys.map((k) => k.keyHash));
+  revokedCount = revokedKeys.length;
+  evictKeys(revokedKeys.map((k) => k.keyHash));
 
-    // Step 2: erase, all or nothing
-    const result = await dbPool.transaction(async (tx) => {
-      const keys = await tx
-        .select({
-          id: apiKeyTable.id,
-          keyHash: apiKeyTable.keyHash,
-          organizationId: apiKeyTable.organizationId,
-          workspaceId: apiKeyTable.workspaceId,
-          billingEntityType: apiKeyTable.billingEntityType,
-        })
-        .from(apiKeyTable)
-        .where(eq(apiKeyTable.userId, user.id));
-      const personalKeyIds = keys
-        .filter((k) => !billsWorkspace(k))
-        .map((k) => k.id);
+  // Step 2: erase, all or nothing
+  const result = await dbPool.transaction(async (tx) => {
+    const keys = await tx
+      .select({
+        id: apiKeyTable.id,
+        keyHash: apiKeyTable.keyHash,
+        organizationId: apiKeyTable.organizationId,
+        workspaceId: apiKeyTable.workspaceId,
+        billingEntityType: apiKeyTable.billingEntityType,
+      })
+      .from(apiKeyTable)
+      .where(eq(apiKeyTable.userId, user.id));
+    const personalKeyIds = keys
+      .filter((k) => !billsWorkspace(k))
+      .map((k) => k.id);
 
-      const usageEvents =
-        personalKeyIds.length > 0
-          ? await tx
-              .delete(usageEventTable)
-              .where(inArray(usageEventTable.apiKeyId, personalKeyIds))
-              .returning({ id: usageEventTable.id })
-          : [];
+    const usageEvents =
+      personalKeyIds.length > 0
+        ? await tx
+            .delete(usageEventTable)
+            .where(inArray(usageEventTable.apiKeyId, personalKeyIds))
+            .returning({ id: usageEventTable.id })
+        : [];
 
-      // Deleting provider and API keys cascades their api_key_provider links
-      const providerKeys = await tx
-        .delete(providerKeyTable)
-        .where(eq(providerKeyTable.userId, user.id))
-        .returning({ id: providerKeyTable.id });
+    // Deleting provider and API keys cascades their api_key_provider links
+    const providerKeys = await tx
+      .delete(providerKeyTable)
+      .where(eq(providerKeyTable.userId, user.id))
+      .returning({ id: providerKeyTable.id });
 
-      const preferences = await tx
-        .delete(userPreferenceTable)
-        .where(eq(userPreferenceTable.userId, user.id))
-        .returning({ id: userPreferenceTable.id });
+    const preferences = await tx
+      .delete(userPreferenceTable)
+      .where(eq(userPreferenceTable.userId, user.id))
+      .returning({ id: userPreferenceTable.id });
 
-      const apiKeys =
-        personalKeyIds.length > 0
-          ? await tx
-              .delete(apiKeyTable)
-              .where(inArray(apiKeyTable.id, personalKeyIds))
-              .returning({ id: apiKeyTable.id })
-          : [];
+    const apiKeys =
+      personalKeyIds.length > 0
+        ? await tx
+            .delete(apiKeyTable)
+            .where(inArray(apiKeyTable.id, personalKeyIds))
+            .returning({ id: apiKeyTable.id })
+        : [];
 
-      const keysKept = keys.length - apiKeys.length;
+    const keysKept = keys.length - apiKeys.length;
 
-      return {
-        keyHashes: keys.map((k) => k.keyHash),
-        erased: {
-          usageEvents: usageEvents.length,
-          providerKeys: providerKeys.length,
-          preferences: preferences.length,
-          apiKeysDeleted: apiKeys.length,
-          apiKeysKept: keysKept,
-        },
-      };
-    });
-    // Keys this attempt did not just revoke (revoked by an earlier attempt
-    // that crashed before evicting, or created since) are evicted now
-    const justRevoked = new Set(revokedKeys.map((k) => k.keyHash));
-    evictKeys(result.keyHashes.filter((h) => !justRevoked.has(h)));
-    erased = result.erased;
-  }
+    return {
+      keyHashes: keys.map((k) => k.keyHash),
+      erased: {
+        usageEvents: usageEvents.length,
+        providerKeys: providerKeys.length,
+        preferences: preferences.length,
+        apiKeysDeleted: apiKeys.length,
+        apiKeysKept: keysKept,
+      },
+    };
+  });
+  // Keys this attempt did not just revoke (revoked by an earlier attempt
+  // that crashed before evicting, or created since) are evicted now
+  const justRevoked = new Set(revokedKeys.map((k) => k.keyHash));
+  evictKeys(result.keyHashes.filter((h) => !justRevoked.has(h)));
+  erased = result.erased;
 
   // Receipt line: only opaque ids and counts, never personal data
   console.info(
@@ -331,14 +339,14 @@ export const handleUserDeleted = async (
       type: "idp_webhook_processed",
       event: "user.deleted",
       userId: identityProviderId,
-      userFound: !!user,
+      userFound: wasKnown,
       apiKeysRevoked: revokedCount,
       apiKeysDeleted: erased.apiKeysDeleted,
       apiKeysKeptForWorkspaces: erased.apiKeysKept,
       usageEventsDeleted: erased.usageEvents,
       providerKeysDeleted: erased.providerKeys,
       preferencesDeleted: erased.preferences,
-      userTombstoned: !!user,
+      userTombstoned: true,
       timestamp: new Date().toISOString(),
     }),
   );
