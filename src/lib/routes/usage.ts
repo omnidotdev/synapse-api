@@ -1,4 +1,4 @@
-import { resolveAccessToken } from "@omnidotdev/providers";
+import { resolveAccessToken } from "@omnidotdev/providers/auth";
 import { Elysia } from "elysia";
 
 import {
