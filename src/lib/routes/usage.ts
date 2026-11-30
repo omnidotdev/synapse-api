@@ -1,5 +1,5 @@
+import { resolveAccessToken } from "@omnidotdev/providers/auth";
 import { Elysia } from "elysia";
-import { createRemoteJWKSet, jwtVerify } from "jose";
 
 import {
   AUTH_BASE_URL,
@@ -7,41 +7,33 @@ import {
   BILLING_SERVICE_API_KEY,
 } from "lib/config/env.config";
 import { dbPool } from "lib/db";
-import { userTable } from "lib/db/schema";
+import { upsertActiveUser } from "lib/users/activeUser";
 
 import type { SelectUser } from "lib/db/schema";
 
-const JWKS = createRemoteJWKSet(
-  new URL(`${AUTH_BASE_URL}/.well-known/jwks.json`),
-);
-
 /**
- * Resolve user from JWT Bearer token.
- * Returns the database user or null if unauthenticated
+ * Resolve the user from a Bearer token (JWT or opaque).
+ *
+ * The token is checked against the IDP's userinfo endpoint (a JWT is also
+ * verified against the JWKS first), so a revoked, banned, or deleted
+ * account's token is refused rather than trusted until it expires. Returns
+ * null when unauthenticated or when the account has been deleted
  */
-const resolveUserFromBearer = async (
+export const resolveUserFromBearer = async (
   authorization: string | null,
 ): Promise<SelectUser | null> => {
   const token = authorization?.split("Bearer ")[1];
 
-  if (!token) return null;
+  if (!token || !AUTH_BASE_URL) return null;
 
-  const { payload } = await jwtVerify(token, JWKS, {
-    issuer: AUTH_BASE_URL,
+  const claims = await resolveAccessToken(token, {
+    authBaseUrl: AUTH_BASE_URL,
+    userinfoUrl: `${AUTH_BASE_URL}/oauth2/userinfo`,
   });
 
-  if (!payload.sub) return null;
+  if (!claims?.sub) return null;
 
-  const [user] = await dbPool
-    .insert(userTable)
-    .values({ identityProviderId: payload.sub })
-    .onConflictDoUpdate({
-      target: userTable.identityProviderId,
-      set: { updatedAt: new Date().toISOString() },
-    })
-    .returning();
-
-  return user ?? null;
+  return upsertActiveUser(dbPool, { identityProviderId: claims.sub });
 };
 
 type AetherMeter = {

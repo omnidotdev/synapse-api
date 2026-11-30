@@ -1042,6 +1042,7 @@ type User implements Node {
   plan: String!
   createdAt: Datetime
   updatedAt: Datetime
+  deletedAt: Datetime
 
   """Reads and enables pagination through a set of `ApiKey`."""
   apiKeys(
