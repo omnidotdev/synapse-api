@@ -2,7 +2,10 @@ import { isWithinLimit } from "@omnidotdev/providers/billing";
 import { and, eq, isNull } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
-import { userEntitlementCacheTarget } from "lib/billing/billingAccounts";
+import {
+  identityProviderUserIdOf,
+  userEntitlementCacheTarget,
+} from "lib/billing/billingAccounts";
 import {
   readEntitlementFlag,
   readEntitlementNumber,
@@ -205,7 +208,7 @@ export const createResolveKeyRoute = (
               appId: "synapse",
             }
           : {
-              ...userEntitlementCacheTarget(user.identityProviderId),
+              ...userEntitlementCacheTarget(identityProviderUserIdOf(user)),
               appId: "synapse",
             };
       const entitlements = await resolveEntitlements(

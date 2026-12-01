@@ -10,6 +10,14 @@ import { join, relative } from "node:path";
  * (src/__tests__/integration/entitlementCacheInvalidation.test.ts) proves the
  * helper keys match for the resolve route; this scan fails any other call site,
  * the generated GraphQL schema included, that builds an entity inline.
+ *
+ * The right entity type with the wrong id is a type error: the helpers take
+ * branded ids minted only by `identityProviderUserIdOf` and `organizationIdOf`
+ * (see entitlementCacheIds.test.ts). This scan closes what types cannot: a
+ * brand forged with a cast, or a constructor handed a row id or slug under the
+ * right field name. src/__tests__/integration/entitlementCacheIds.test.ts
+ * proves every read path, the untyped generated schema included, keys on the
+ * ids an entitlement event clears.
  */
 
 const SRC = join(import.meta.dir, "../..");
@@ -40,6 +48,16 @@ const INLINE_ENTITY =
 
 /** A provider cache key (`<entityType>:<entityId>:...`) built by hand */
 const INLINE_KEY = /`(organization|user):\$\{/g;
+
+/** A branded billing id forged with a cast instead of minted by its constructor */
+const BRAND_CAST = /\bas\s+(IdentityProviderUserId|OrganizationId)\b/g;
+
+/**
+ * A billing id constructor handed a row id or slug under the right field name
+ * (`organizationIdOf({ organizationId: workspace.slug })`)
+ */
+const MISLABELED_ID =
+  /\b(identityProviderUserIdOf|organizationIdOf)\s*\(\s*\{\s*(identityProviderId|organizationId)\s*:\s*[\w.?!]*\b(id|slug)\s*,?\s*\}/g;
 
 /** Every TypeScript source file that ships, generated output included */
 const sourceFiles = (): string[] =>
@@ -142,7 +160,13 @@ const scanSource = (
     if (!UNRELATED_KEY_FILES.has(file))
       for (const match of source.matchAll(INLINE_KEY))
         flag(match.index, match[0]);
+
+    for (const match of source.matchAll(BRAND_CAST))
+      flag(match.index, match[0]);
   }
+
+  for (const match of source.matchAll(MISLABELED_ID))
+    flag(match.index, match[0]);
 
   return { violations, checkedCalls };
 };
@@ -201,6 +225,23 @@ describe("entitlement cache keys come only from the shared helpers", () => {
       // Split so the sample stays a plain string, not a template placeholder
       "const key = `organization:$" + "{orgId}:synapse`;",
     ],
+    ["a forged user id brand", "const id = user.id as IdentityProviderUserId;"],
+    [
+      "a forged organization id brand",
+      "entitlementCacheTarget(workspace.slug as OrganizationId)",
+    ],
+    [
+      "a local user id under the identity provider field",
+      "identityProviderUserIdOf({ identityProviderId: observer.id })",
+    ],
+    [
+      "a workspace slug under the organization field",
+      "organizationIdOf({ organizationId: workspace.slug })",
+    ],
+    [
+      "a workspace row id under the organization field",
+      "organizationIdOf({\n  organizationId: deleted.id,\n})",
+    ],
   ])("flags %s", (_label, code) => {
     expect(scanSource("lib/example.ts", code).violations).toHaveLength(1);
   });
@@ -211,6 +252,10 @@ describe("entitlement cache keys come only from the shared helpers", () => {
       await billing.getEntitlements(target.entityType, target.entityId, "synapse");
       billing.invalidateCache?.(entity.entityType, entity.entityId);
       await resolveEntitlements(provider, billed.entityType, billed.entityId, "synapse");
+      userEntitlementCacheTarget(identityProviderUserIdOf(observer));
+      entitlementCacheTarget(organizationIdOf(args.input));
+      organizationIdOf({ organizationId: key.organizationId });
+      identityProviderUserIdOf({ identityProviderId: entityId });
     `;
 
     expect(scanSource("lib/example.ts", code)).toEqual({

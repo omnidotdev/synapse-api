@@ -17,6 +17,8 @@ import { makeSchema } from "postgraphile";
 import { checkOrgPermission } from "lib/authz/orgPermission";
 import {
   entitlementCacheTarget,
+  identityProviderUserIdOf,
+  organizationIdOf,
   userEntitlementCacheTarget,
 } from "lib/billing/billingAccounts";
 import {
@@ -135,6 +137,8 @@ const generateGraphqlSchema = async () => {
       "lib/authz/orgPermission": { checkOrgPermission },
       "lib/billing/billingAccounts": {
         entitlementCacheTarget,
+        identityProviderUserIdOf,
+        organizationIdOf,
         userEntitlementCacheTarget,
       },
       "lib/billing/spendingLimit": {

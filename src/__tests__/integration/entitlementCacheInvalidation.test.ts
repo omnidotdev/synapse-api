@@ -9,6 +9,7 @@ import { createBillingProvider } from "@omnidotdev/providers/billing";
 
 import {
 	entitlementCacheTarget,
+	organizationIdOf,
 	trackBillingAccounts,
 } from "lib/billing/billingAccounts";
 import { userTable } from "lib/db/schema";
@@ -400,7 +401,7 @@ describe("the read path and the entitlement handler share one cache key", () => 
 			await resolve(raw);
 
 			return {
-				target: entitlementCacheTarget(organizationId),
+				target: entitlementCacheTarget(organizationIdOf({ organizationId })),
 				readArgs: read.mock.calls,
 				clearArgs: invalidate.mock.calls,
 				refetched: fetches[organizationId],

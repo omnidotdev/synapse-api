@@ -3,11 +3,53 @@ import type {
   EntitlementsResponse,
 } from "@omnidotdev/providers/billing";
 
+declare const identityProviderUserIdBrand: unique symbol;
+declare const organizationIdBrand: unique symbol;
+
+/**
+ * A user's identity provider (Gatekeeper) id, the id Aether bills a user's own
+ * plan under. Never Synapse's local user row id. Only
+ * `identityProviderUserIdOf` produces one, so a local id or any other string
+ * passed where it belongs fails to typecheck
+ */
+export type IdentityProviderUserId = string & {
+  readonly [identityProviderUserIdBrand]: true;
+};
+
+/**
+ * A workspace's Omni organization id, the id Aether bills a workspace under.
+ * Never the workspace row id or its slug. Only `organizationIdOf` produces
+ * one, so a slug or any other string passed where it belongs fails to
+ * typecheck
+ */
+export type OrganizationId = string & {
+  readonly [organizationIdBrand]: true;
+};
+
+/**
+ * The identity provider id of a user, read from the field that holds it (a
+ * user row, a request body, an Aether event naming a user).
+ * @param source - Record carrying the user's identity provider id.
+ */
+export const identityProviderUserIdOf = (source: {
+  identityProviderId: string;
+}): IdentityProviderUserId =>
+  source.identityProviderId as IdentityProviderUserId;
+
+/**
+ * The Omni organization id of a workspace, read from the field that holds it
+ * (a workspace or key row, a request body, an Aether event naming a
+ * workspace).
+ * @param source - Record carrying the workspace's organization id.
+ */
+export const organizationIdOf = (source: {
+  organizationId: string;
+}): OrganizationId => source.organizationId as OrganizationId;
+
 /** An entity Aether bills and the billing provider caches entitlements by */
-export interface BillingEntity {
-  entityType: "organization" | "user";
-  entityId: string;
-}
+export type BillingEntity =
+  | { entityType: "organization"; entityId: OrganizationId }
+  | { entityType: "user"; entityId: IdentityProviderUserId };
 
 /**
  * The billing provider cache target for a workspace (an Omni organization),
@@ -17,8 +59,8 @@ export interface BillingEntity {
  * @param organizationId - The workspace's Omni organization id.
  */
 export const entitlementCacheTarget = (
-  organizationId: string,
-): BillingEntity & { entityType: "organization" } => ({
+  organizationId: OrganizationId,
+): Extract<BillingEntity, { entityType: "organization" }> => ({
   entityType: "organization",
   entityId: organizationId,
 });
@@ -30,8 +72,8 @@ export const entitlementCacheTarget = (
  * @param identityProviderId - The user's identity provider id.
  */
 export const userEntitlementCacheTarget = (
-  identityProviderId: string,
-): BillingEntity & { entityType: "user" } => ({
+  identityProviderId: IdentityProviderUserId,
+): Extract<BillingEntity, { entityType: "user" }> => ({
   entityType: "user",
   entityId: identityProviderId,
 });
@@ -102,7 +144,14 @@ const recordBillingAccount = (
   if (entityType !== "organization" && entityType !== "user") return;
 
   const entities = entitiesByBillingAccount.get(billingAccountId) ?? new Map();
-  const entity: BillingEntity = { entityType, entityId };
+  // The provider was called with the target a read derived, so its id is
+  // already the billed one
+  const entity =
+    entityType === "organization"
+      ? entitlementCacheTarget(organizationIdOf({ organizationId: entityId }))
+      : userEntitlementCacheTarget(
+          identityProviderUserIdOf({ identityProviderId: entityId }),
+        );
 
   entities.set(entityKey(entity), entity);
 

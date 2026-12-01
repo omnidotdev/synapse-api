@@ -5,7 +5,10 @@ import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
 import { checkOrgPermission } from "lib/authz/orgPermission";
-import { entitlementCacheTarget } from "lib/billing/billingAccounts";
+import {
+  entitlementCacheTarget,
+  identityProviderUserIdOf,
+} from "lib/billing/billingAccounts";
 import {
   countWorkspaceKeys,
   resolveKeyOrganization,
@@ -244,6 +247,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           logAuditEvent,
           publish,
           resolveKeyOrganization,
+          identityProviderUserIdOf,
         ) =>
           async function generateApiKey_(
             _source: unknown,
@@ -353,7 +357,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
             void logAuditEvent(
               {
                 userId: observer.id,
-                userIdpId: observer.identityProviderId,
+                userIdpId: identityProviderUserIdOf(observer),
                 workspaceId: workspaceId ?? undefined,
               },
               {
@@ -388,6 +392,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           logAuditEvent,
           publish,
           resolveKeyOrganization,
+          identityProviderUserIdOf,
         ],
       ),
 
@@ -403,6 +408,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           logAuditEvent,
           publish,
           workspaceTable,
+          identityProviderUserIdOf,
         ) =>
           async function revokeApiKey(
             _source: unknown,
@@ -490,7 +496,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
               void logAuditEvent(
                 {
                   userId: observer.id,
-                  userIdpId: observer.identityProviderId,
+                  userIdpId: identityProviderUserIdOf(observer),
                 },
                 {
                   action: "api_key.revoked",
@@ -513,6 +519,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           logAuditEvent,
           publish,
           workspaceTable,
+          identityProviderUserIdOf,
         ],
       ),
 

@@ -8,6 +8,8 @@ import {
   clearCachedEntitlements,
   entitlementCacheTarget,
   entityKey,
+  identityProviderUserIdOf,
+  organizationIdOf,
   userEntitlementCacheTarget,
 } from "lib/billing/billingAccounts";
 import { forget } from "lib/billing/lastKnownEntitlements";
@@ -21,7 +23,10 @@ import type {
   BillingProvider,
   EntitlementsResponse,
 } from "@omnidotdev/providers/billing";
-import type { BillingEntity } from "lib/billing/billingAccounts";
+import type {
+  BillingEntity,
+  IdentityProviderUserId,
+} from "lib/billing/billingAccounts";
 import type { PlanTier } from "lib/config/plans.config";
 
 /** Synapse app ID for entitlements */
@@ -103,11 +108,18 @@ const parseEntitlementChange = (body: unknown): EntitlementChange | null => {
 
   let entity: BillingEntity | undefined;
 
-  if (organizationId) entity = entitlementCacheTarget(organizationId);
+  // Aether names a workspace by its organization id and a user by their
+  // identity provider id, the ids the read path caches under
+  if (organizationId)
+    entity = entitlementCacheTarget(organizationIdOf({ organizationId }));
   else if (entityType === "organization" && entityId)
-    entity = entitlementCacheTarget(entityId);
+    entity = entitlementCacheTarget(
+      organizationIdOf({ organizationId: entityId }),
+    );
   else if (entityType === "user" && entityId)
-    entity = userEntitlementCacheTarget(entityId);
+    entity = userEntitlementCacheTarget(
+      identityProviderUserIdOf({ identityProviderId: entityId }),
+    );
 
   if (!billingAccountId && !entity) return null;
 
@@ -154,7 +166,7 @@ const verifySignature = (
  */
 const syncUserPlan = async (
   provider: WebhookBilling,
-  identityProviderId: string,
+  identityProviderId: IdentityProviderUserId,
 ): Promise<void> => {
   const target = userEntitlementCacheTarget(identityProviderId);
   const result = await provider.getEntitlementsResult(
