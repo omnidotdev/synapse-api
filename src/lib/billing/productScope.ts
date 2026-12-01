@@ -8,6 +8,8 @@
  * boundary (and again by a DB check constraint)
  */
 
+import { userEntitlementCacheTarget } from "lib/billing/billingAccounts";
+
 /** Aether app ids are lowercase slugs (mirrors the `api_key_app_id_slug` check) */
 const APP_ID_RE = /^[a-z][a-z0-9-]{0,62}$/;
 
@@ -57,10 +59,8 @@ export const parseProductScope = (input: {
     return { ok: false, error: "appId must be a lowercase slug" };
   }
 
-  const entity = input.billingEntity ?? {
-    entityType: "user",
-    entityId: input.identityProviderId,
-  };
+  const entity =
+    input.billingEntity ?? userEntitlementCacheTarget(input.identityProviderId);
 
   if (!isEntityType(entity.entityType)) {
     return { ok: false, error: "billingEntity.entityType is not supported" };

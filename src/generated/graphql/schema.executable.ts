@@ -6,6 +6,7 @@ import { and, desc, eq, gte, isNull, lte, sql as sql2 } from "drizzle-orm";
 import { ConnectionStep, __ValueStep, access, connection, constant, context, get as get2, inhibitOnNull, inspect, lambda, list, makeDecodeNodeId, makeGrafastSchema, markSyncAndSafe, object } from "grafast";
 import { GraphQLError, Kind } from "graphql";
 import { checkOrgPermission } from "lib/authz/orgPermission";
+import { entitlementCacheTarget, userEntitlementCacheTarget } from "lib/billing/billingAccounts";
 import { SpendingLimitRejectedError, spendingLimits } from "lib/billing/spendingLimit";
 import { countWorkspaceKeys, resolveKeyOrganization } from "lib/billing/workspaceBilling";
 import { encrypt, generateApiKey } from "lib/crypto";
@@ -3187,9 +3188,8 @@ export const objects = {
               code: "BAD_USER_INPUT"
             }
           });
-          const retentionEntity = args.workspaceId ? "organization" : "user",
-            retentionEntityId = retentionEntity === "user" ? observer.identityProviderId ?? observer.id : null,
-            retentionEntitlements = retentionEntity === "user" && retentionEntityId ? await billing.getEntitlements(retentionEntity, retentionEntityId, "synapse").catch(() => null) : null,
+          const retentionTarget = args.workspaceId ? null : userEntitlementCacheTarget(observer.identityProviderId ?? observer.id),
+            retentionEntitlements = retentionTarget?.entityId ? await billing.getEntitlements(retentionTarget.entityType, retentionTarget.entityId, "synapse").catch(() => null) : null,
             tier = observer.plan ?? "free",
             retentionDays = resolveRetentionDays(retentionEntitlements, tier),
             earliestAllowed = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
@@ -3275,7 +3275,8 @@ export const objects = {
           });
           await assertOrgMembership(observer.identityProviderId, organizationId);
           await assertOrgPermission(observer, organizationId, "admin");
-          const entitlements = await billing.getEntitlements("organization", organizationId, "synapse").catch(() => null),
+          const target = entitlementCacheTarget(organizationId),
+            entitlements = await billing.getEntitlements(target.entityType, target.entityId, "synapse").catch(() => null),
             workspace = await db.transaction(async tx => {
               const existingWorkspaces = await tx.select({
                 id: workspaceTable.id
@@ -3362,7 +3363,8 @@ export const objects = {
           });
           const organizationId = await resolveKeyOrganization(db, args.input);
           await assertOrgPermission(observer, organizationId, "admin");
-          const entitlements = await billing.getEntitlements("organization", organizationId, "synapse").catch(() => null),
+          const target = entitlementCacheTarget(organizationId),
+            entitlements = await billing.getEntitlements(target.entityType, target.entityId, "synapse").catch(() => null),
             {
               raw,
               hash,
@@ -3761,7 +3763,8 @@ export const objects = {
             });
             const vaultKeys = await listVaultKeys(accessToken);
             if (!vaultKeys.some(vk => vk.provider === provider)) {
-              const entitlements = await billing.getEntitlements("user", observer.identityProviderId ?? observer.id, "synapse").catch(() => null);
+              const target = userEntitlementCacheTarget(observer.identityProviderId ?? observer.id),
+                entitlements = await billing.getEntitlements(target.entityType, target.entityId, "synapse").catch(() => null);
               if (!isWithinLimit(entitlements, "max_provider_keys", vaultKeys.length, DEFAULT_LIMITS2)) throw new GraphQLError("Provider key limit reached. Upgrade your plan for more keys", {
                 extensions: {
                   code: "QUOTA_EXCEEDED"
@@ -3812,7 +3815,8 @@ export const objects = {
           const {
               db
             } = ctx,
-            entitlements = await billing.getEntitlements("user", observer.identityProviderId ?? observer.id, "synapse").catch(() => null),
+            target = userEntitlementCacheTarget(observer.identityProviderId ?? observer.id),
+            entitlements = await billing.getEntitlements(target.entityType, target.entityId, "synapse").catch(() => null),
             encryptedKey = encrypt(key),
             keyHint = key.slice(-4),
             providerKey = await db.transaction(async tx => {

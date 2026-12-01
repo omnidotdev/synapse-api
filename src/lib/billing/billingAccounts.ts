@@ -24,6 +24,19 @@ export const entitlementCacheTarget = (
 });
 
 /**
+ * The billing provider cache target for a user's own plan, keyed on the
+ * identity provider user id Aether bills. Every read and clear of a user's
+ * entitlements derives it here, like `entitlementCacheTarget` for workspaces.
+ * @param identityProviderId - The user's identity provider id.
+ */
+export const userEntitlementCacheTarget = (
+  identityProviderId: string,
+): BillingEntity & { entityType: "user" } => ({
+  entityType: "user",
+  entityId: identityProviderId,
+});
+
+/**
  * Billing entities seen per Aether billing account. An entitlement event names
  * only the billing account, while the billing provider caches by entity, so
  * this maps the event back to the workspace (or user) keys it must drop.

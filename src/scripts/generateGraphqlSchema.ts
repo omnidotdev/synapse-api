@@ -16,6 +16,10 @@ import { makeSchema } from "postgraphile";
 
 import { checkOrgPermission } from "lib/authz/orgPermission";
 import {
+  entitlementCacheTarget,
+  userEntitlementCacheTarget,
+} from "lib/billing/billingAccounts";
+import {
   SpendingLimitRejectedError,
   spendingLimits,
 } from "lib/billing/spendingLimit";
@@ -129,6 +133,10 @@ const generateGraphqlSchema = async () => {
       "graphile-export": { EXPORTABLE },
       "@omnidotdev/providers/billing": { isWithinLimit },
       "lib/authz/orgPermission": { checkOrgPermission },
+      "lib/billing/billingAccounts": {
+        entitlementCacheTarget,
+        userEntitlementCacheTarget,
+      },
       "lib/billing/spendingLimit": {
         SpendingLimitRejectedError,
         spendingLimits,

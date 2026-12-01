@@ -5,6 +5,7 @@ import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
 import { checkOrgPermission } from "lib/authz/orgPermission";
+import { entitlementCacheTarget } from "lib/billing/billingAccounts";
 import {
   countWorkspaceKeys,
   resolveKeyOrganization,
@@ -235,6 +236,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           apiKeyTable,
           assertOrgPermission,
           billing,
+          entitlementCacheTarget,
           countWorkspaceKeys,
           DEFAULT_LIMITS,
           generateApiKey,
@@ -289,8 +291,9 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
 
             // The workspace's plan sets its key limit (external call, before
             // the transaction)
+            const target = entitlementCacheTarget(organizationId);
             const entitlements = await billing
-              .getEntitlements("organization", organizationId, "synapse")
+              .getEntitlements(target.entityType, target.entityId, "synapse")
               .catch(() => null);
 
             const { raw, hash, hint } = generateApiKey();
@@ -377,6 +380,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           apiKeyTable,
           assertOrgPermission,
           billing,
+          entitlementCacheTarget,
           countWorkspaceKeys,
           DEFAULT_LIMITS,
           generateApiKey,

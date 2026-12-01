@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
+import { userEntitlementCacheTarget } from "lib/billing/billingAccounts";
 import { readEntitlementFlag } from "lib/billing/entitlementValue";
 import { GATEWAY_SECRET } from "lib/config/env.config";
 import { constantTimeEqual, decrypt } from "lib/crypto";
@@ -42,8 +43,9 @@ const resolveProviderKeysRoute = new Elysia().post(
     }
 
     // Check byok_enabled entitlement before decrypting keys
+    const target = userEntitlementCacheTarget(user.identityProviderId);
     const entitlements = await billing
-      .getEntitlements("user", user.identityProviderId, "synapse")
+      .getEntitlements(target.entityType, target.entityId, "synapse")
       .catch(() => null);
 
     const byokEntitlement = entitlements?.entitlements?.find(

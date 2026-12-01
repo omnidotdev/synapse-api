@@ -3,6 +3,7 @@ import { EXPORTABLE } from "graphile-export";
 import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
+import { userEntitlementCacheTarget } from "lib/billing/billingAccounts";
 import { ANALYTICS_RETENTION_DAYS as DEFAULT_RETENTION_DAYS } from "lib/config/planLimits.config";
 import { usageEventTable, workspaceTable } from "lib/db/schema";
 import { authz, billing } from "lib/providers";
@@ -75,6 +76,7 @@ const usageAggregationPlugin = makeExtendSchemaPlugin({
           and,
           authz,
           billing,
+          userEntitlementCacheTarget,
           eq,
           gte,
           lte,
@@ -133,24 +135,21 @@ const usageAggregationPlugin = makeExtendSchemaPlugin({
             // must not look further back than the user's plan permits. Workspace
             // queries use the organization entity, otherwise the observer's user
             // entity is used.
-            const retentionEntity = args.workspaceId
-              ? ("organization" as const)
-              : ("user" as const);
-            const retentionEntityId =
-              retentionEntity === "user"
-                ? (observer.identityProviderId ?? observer.id)
-                : null;
+            const retentionTarget = args.workspaceId
+              ? null
+              : userEntitlementCacheTarget(
+                  observer.identityProviderId ?? observer.id,
+                );
 
-            const retentionEntitlements =
-              retentionEntity === "user" && retentionEntityId
-                ? await billing
-                    .getEntitlements(
-                      retentionEntity,
-                      retentionEntityId,
-                      "synapse",
-                    )
-                    .catch(() => null)
-                : null;
+            const retentionEntitlements = retentionTarget?.entityId
+              ? await billing
+                  .getEntitlements(
+                    retentionTarget.entityType,
+                    retentionTarget.entityId,
+                    "synapse",
+                  )
+                  .catch(() => null)
+              : null;
 
             const tier = (observer.plan ?? "free") as string;
             const retentionDays = resolveRetentionDays(
@@ -244,6 +243,7 @@ const usageAggregationPlugin = makeExtendSchemaPlugin({
           and,
           authz,
           billing,
+          userEntitlementCacheTarget,
           eq,
           gte,
           lte,
