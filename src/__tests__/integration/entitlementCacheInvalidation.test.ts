@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test, spyOn } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Elysia } from "elysia";
 import { HttpResponse, http } from "msw";
@@ -51,6 +51,7 @@ const provider = trackBillingAccounts(
 		serviceApiKey: "test-service-key",
 		appId: "synapse",
 	}),
+	60_000,
 );
 
 const app = new Elysia({ prefix: "/webhooks" }).use(
@@ -184,14 +185,29 @@ describe("entitlement events invalidate cached plan limits", () => {
 		await expectRefetched({ [ORG_A]: 0, [ORG_B]: 1 });
 	});
 
-	test("a tier envelope for a user's billing account copies the tier into user.plan", async () => {
-		const user = await userFactory.create(ctx.db, { plan: "free" });
+	/** A user Synapse has read entitlements for, billed to ACCOUNT_USER */
+	const userOnPlan = async (plan: "free" | "pro" | "team") => {
+		const user = await userFactory.create(ctx.db, { plan });
 		billingAccounts[user.identityProviderId] = ACCOUNT_USER;
-		tiers[user.identityProviderId] = "free";
+		tiers[user.identityProviderId] = plan;
 
 		// Synapse has read the user's entitlements, so the account maps to them
 		await tierOf("user", user.identityProviderId);
 		fetches[user.identityProviderId] = 0;
+
+		return user;
+	};
+
+	const planOf = async (identityProviderId: string) =>
+		(
+			await ctx.db
+				.select({ plan: userTable.plan })
+				.from(userTable)
+				.where(eq(userTable.identityProviderId, identityProviderId))
+		)[0]?.plan;
+
+	test("a tier envelope for a user's billing account syncs user.plan from Aether", async () => {
+		const user = await userOnPlan("free");
 
 		tiers[user.identityProviderId] = "pro";
 		const res = await send(
@@ -199,19 +215,23 @@ describe("entitlement events invalidate cached plan limits", () => {
 		);
 		expect(res.status).toBe(200);
 
+		expect(await planOf(user.identityProviderId)).toBe("pro");
 		expect(await tierOf("user", user.identityProviderId)).toBe("pro");
 		expect(fetches[user.identityProviderId]).toBe(1);
-
-		// Wait for the async DB update (fire-and-forget)
-		await new Promise((resolve) => setTimeout(resolve, 100));
-
-		const [updated] = await ctx.db
-			.select({ plan: userTable.plan })
-			.from(userTable)
-			.where(eq(userTable.identityProviderId, user.identityProviderId));
-
-		expect(updated?.plan).toBe("pro");
 		await expectNothingRefetched();
+	});
+
+	test("a retried older event cannot move user.plan back", async () => {
+		const user = await userOnPlan("pro");
+
+		// Aether has since moved the user to team; the delivery is an older
+		// event, retried, still carrying pro
+		tiers[user.identityProviderId] = "team";
+		await send(
+			envelope({ billingAccountId: ACCOUNT_USER, value: "pro", version: 1 }),
+		);
+
+		expect(await planOf(user.identityProviderId)).toBe("team");
 	});
 });
 
@@ -221,6 +241,38 @@ const expectRefetched = async (expected: Record<string, number>) => {
 	await tierOf("organization", ORG_B);
 	expect(fetches).toMatchObject(expected);
 };
+
+describe("the cleared-entries log line", () => {
+	/** Capture what the handler logs while sending */
+	const logged = async (send: () => Promise<unknown>) => {
+		const log = spyOn(console, "log").mockImplementation(() => {});
+		try {
+			await send();
+			return log.mock.calls
+				.map((args) => args.map(String).join(" "))
+				.filter((line) => line.startsWith("Entitlement "));
+		} finally {
+			log.mockRestore();
+		}
+	};
+
+	test("counts the live cached entries a change removed", async () => {
+		expect(await logged(() => send(envelope({ billingAccountId: ACCOUNT_A })))).toEqual([
+			"Entitlement entitlement.updated cleared 1 cached limit entries for 1 workspace(s)",
+		]);
+
+		// The entry is gone, so a repeat clears nothing
+		expect(await logged(() => send(envelope({ billingAccountId: ACCOUNT_A })))).toEqual([
+			"Entitlement entitlement.updated cleared 0 cached limit entries for 1 workspace(s)",
+		]);
+	});
+
+	test("an account never read here clears nothing", async () => {
+		expect(await logged(() => send(envelope({ billingAccountId: "never-read" })))).toEqual([
+			"Entitlement entitlement.updated cleared 0 cached limit entries for 0 workspace(s)",
+		]);
+	});
+});
 
 describe("ignored entitlement events keep every cache", () => {
 	test("rejects an unsigned event", async () => {

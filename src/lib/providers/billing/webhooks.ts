@@ -3,7 +3,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
-import { billingAccountEntities, entityKey } from "lib/billing/billingAccounts";
+import {
+  billingAccountEntities,
+  clearCachedEntitlements,
+  entityKey,
+} from "lib/billing/billingAccounts";
 import { forget } from "lib/billing/lastKnownEntitlements";
 import { BILLING_WEBHOOK_SECRET } from "lib/config/env.config";
 import { dbPool } from "lib/db";
@@ -11,7 +15,10 @@ import { userTable } from "lib/db/schema";
 import { publish } from "lib/events/publisher";
 import { billing } from "lib/providers";
 
-import type { BillingProvider } from "@omnidotdev/providers/billing";
+import type {
+  BillingProvider,
+  EntitlementsResponse,
+} from "@omnidotdev/providers/billing";
 import type { BillingEntity } from "lib/billing/billingAccounts";
 import type { PlanTier } from "lib/config/plans.config";
 
@@ -25,8 +32,25 @@ const ENTITLEMENT_EVENT_TYPES = new Set([
   "entitlement.deleted",
 ]);
 
-/** Tiers a `tier` entitlement may copy into `user.plan` */
-const PLAN_TIERS: readonly string[] = ["free", "pro", "team"];
+/** The billing provider calls this receiver makes */
+type WebhookBilling = Pick<
+  BillingProvider,
+  "getEntitlementsResult" | "invalidateCache"
+>;
+
+/**
+ * The plan a user's Synapse entitlements grant: the paid tier they name, else
+ * free (no billing account, or no paid tier)
+ */
+const planFromEntitlements = (
+  entitlements: EntitlementsResponse | null,
+): PlanTier => {
+  const tier = entitlements?.entitlements?.find(
+    (e) => e.featureKey === "tier",
+  )?.value;
+
+  return tier === "pro" || tier === "team" ? tier : "free";
+};
 
 /** An entitlement change, reduced to what this receiver acts on */
 interface EntitlementChange {
@@ -35,7 +59,6 @@ interface EntitlementChange {
   billingAccountId?: string;
   entity?: BillingEntity;
   featureKey?: string;
-  value?: unknown;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -91,7 +114,6 @@ const parseEntitlementChange = (body: unknown): EntitlementChange | null => {
     billingAccountId,
     entity,
     featureKey: nonEmptyString(data.featureKey),
-    value: data.value,
   };
 };
 
@@ -122,15 +144,43 @@ const verifySignature = (
 };
 
 /**
+ * Copy a user's current Synapse plan, re-read from Aether, into `user.plan`.
+ * Re-reading (rather than applying the event's value) keeps a retried or
+ * out-of-order delivery from moving the plan back to an older tier; when
+ * Aether is unreachable the plan is left as is.
+ */
+const syncUserPlan = async (
+  provider: WebhookBilling,
+  identityProviderId: string,
+): Promise<void> => {
+  const result = await provider.getEntitlementsResult(
+    "user",
+    identityProviderId,
+    APP_ID,
+  );
+  if (result.status === "unavailable") return;
+
+  await dbPool
+    .update(userTable)
+    .set({
+      plan: planFromEntitlements(
+        result.status === "success" ? result.data : null,
+      ),
+      updatedAt: new Date().toISOString(),
+    })
+    .where(eq(userTable.identityProviderId, identityProviderId));
+};
+
+/**
  * Act on a Synapse entitlement change: drop the cached (and outage-remembered)
  * entitlements of the entity it names and of every entity read under its
- * billing account, copy a user's new tier into `user.plan`, and announce the
- * change per entity.
+ * billing account, sync each affected user's plan from Aether, and announce
+ * the change per entity.
  */
-const applyEntitlementChange = (
-  provider: Pick<BillingProvider, "invalidateCache">,
+const applyEntitlementChange = async (
+  provider: WebhookBilling,
   change: EntitlementChange,
-): void => {
+): Promise<void> => {
   const dropped = new Map<string, BillingEntity>();
 
   if (change.entity) dropped.set(entityKey(change.entity), change.entity);
@@ -138,38 +188,22 @@ const applyEntitlementChange = (
     for (const entity of billingAccountEntities(change.billingAccountId))
       dropped.set(entityKey(entity), entity);
 
-  for (const { entityType, entityId } of dropped.values()) {
-    provider.invalidateCache?.(entityType, entityId);
-    forget(entityType, entityId);
+  let cleared = 0;
+  for (const entity of dropped.values()) {
+    cleared += clearCachedEntitlements(provider, entity);
+    forget(entity.entityType, entity.entityId);
   }
 
   // biome-ignore lint/suspicious/noConsole: webhook logging
   console.log(
-    `Entitlement ${change.eventType} dropped the cached limits of ${dropped.size} workspace(s)`,
+    `Entitlement ${change.eventType} cleared ${cleared} cached limit entries for ${dropped.size} workspace(s)`,
   );
 
-  const newTier =
-    change.eventType === "entitlement.deleted"
-      ? "free"
-      : (change.value as PlanTier | undefined);
-
   for (const { entityType, entityId } of dropped.values()) {
-    if (
-      change.featureKey === "tier" &&
-      entityType === "user" &&
-      typeof newTier === "string" &&
-      PLAN_TIERS.includes(newTier)
-    ) {
-      dbPool
-        .update(userTable)
-        .set({
-          plan: newTier,
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(userTable.identityProviderId, entityId))
-        .execute()
-        .catch((err) => console.error("Failed to sync user.plan:", err));
-    }
+    if (entityType === "user")
+      await syncUserPlan(provider, entityId).catch((err) =>
+        console.error("Failed to sync user.plan:", err),
+      );
 
     void publish({
       type: "synapse.entitlement.changed",
@@ -193,7 +227,7 @@ const applyEntitlementChange = (
  * the entities whose Synapse entitlements changed, and syncs user plan tier.
  */
 async function processWebhook(
-  provider: Pick<BillingProvider, "invalidateCache">,
+  provider: WebhookBilling,
   request: Request,
   signature?: string,
 ) {
@@ -238,7 +272,7 @@ async function processWebhook(
     } else if (!change.productId || change.productId === APP_ID) {
       // Another product's entitlements (and tier) leave Synapse untouched, so
       // only a Synapse (or unnamed) product drops the cache
-      applyEntitlementChange(provider, change);
+      await applyEntitlementChange(provider, change);
     }
 
     return { status: 200, body: { received: true } };
@@ -258,9 +292,7 @@ const webhookSchema = {
  * Billing webhook receiver with both /billing and /entitlements paths.
  * @param provider - Billing provider whose cache a change drops.
  */
-export const createBillingWebhook = (
-  provider: Pick<BillingProvider, "invalidateCache">,
-) =>
+export const createBillingWebhook = (provider: WebhookBilling) =>
   new Elysia()
     .post(
       "/billing",
