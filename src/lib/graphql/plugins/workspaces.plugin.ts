@@ -5,6 +5,7 @@ import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
 import { checkOrgPermission } from "lib/authz/orgPermission";
+import { entitlementCacheTarget } from "lib/billing/billingAccounts";
 import { isProdEnv } from "lib/config/env.config";
 import { MAX_WORKSPACES } from "lib/config/planLimits.config";
 import { apiKeyTable, workspaceTable } from "lib/db/schema";
@@ -160,6 +161,7 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           assertOrgMembership,
           assertOrgPermission,
           billing,
+          entitlementCacheTarget,
           isWithinLimit,
           DEFAULT_LIMITS,
           workspaceTable,
@@ -224,8 +226,9 @@ const workspacesPlugin = makeExtendSchemaPlugin({
             await assertOrgPermission(observer, organizationId, "admin");
 
             // Fetch entitlements before the transaction (external call)
+            const target = entitlementCacheTarget(organizationId);
             const entitlements = await billing
-              .getEntitlements("organization", organizationId, "synapse")
+              .getEntitlements(target.entityType, target.entityId, "synapse")
               .catch(() => null);
 
             // Wrap count + insert in a transaction to prevent TOCTOU races
@@ -299,6 +302,7 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           assertOrgMembership,
           assertOrgPermission,
           billing,
+          entitlementCacheTarget,
           isWithinLimit,
           DEFAULT_LIMITS,
           workspaceTable,

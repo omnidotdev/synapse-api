@@ -6,7 +6,9 @@ import { Elysia, t } from "elysia";
 import {
   billingAccountEntities,
   clearCachedEntitlements,
+  entitlementCacheTarget,
   entityKey,
+  userEntitlementCacheTarget,
 } from "lib/billing/billingAccounts";
 import { forget } from "lib/billing/lastKnownEntitlements";
 import { BILLING_WEBHOOK_SECRET } from "lib/config/env.config";
@@ -101,10 +103,11 @@ const parseEntitlementChange = (body: unknown): EntitlementChange | null => {
 
   let entity: BillingEntity | undefined;
 
-  if (organizationId)
-    entity = { entityType: "organization", entityId: organizationId };
-  else if ((entityType === "organization" || entityType === "user") && entityId)
-    entity = { entityType, entityId };
+  if (organizationId) entity = entitlementCacheTarget(organizationId);
+  else if (entityType === "organization" && entityId)
+    entity = entitlementCacheTarget(entityId);
+  else if (entityType === "user" && entityId)
+    entity = userEntitlementCacheTarget(entityId);
 
   if (!billingAccountId && !entity) return null;
 
@@ -153,9 +156,10 @@ const syncUserPlan = async (
   provider: WebhookBilling,
   identityProviderId: string,
 ): Promise<void> => {
+  const target = userEntitlementCacheTarget(identityProviderId);
   const result = await provider.getEntitlementsResult(
-    "user",
-    identityProviderId,
+    target.entityType,
+    target.entityId,
     APP_ID,
   );
   if (result.status === "unavailable") return;

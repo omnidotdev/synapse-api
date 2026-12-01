@@ -4,6 +4,7 @@ import { EXPORTABLE } from "graphile-export";
 import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
+import { userEntitlementCacheTarget } from "lib/billing/billingAccounts";
 import { MAX_PROVIDER_KEYS } from "lib/config/planLimits.config";
 import { encrypt } from "lib/crypto";
 import { providerKeyTable } from "lib/db/schema";
@@ -131,6 +132,7 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
           extractAccessToken,
           listVaultKeys,
           billing,
+          userEntitlementCacheTarget,
           isWithinLimit,
           DEFAULT_LIMITS,
           setVaultKey,
@@ -175,10 +177,13 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
               const isUpdate = vaultKeys.some((vk) => vk.provider === provider);
 
               if (!isUpdate) {
+                const target = userEntitlementCacheTarget(
+                  observer.identityProviderId ?? observer.id,
+                );
                 const entitlements = await billing
                   .getEntitlements(
-                    "user",
-                    observer.identityProviderId ?? observer.id,
+                    target.entityType,
+                    target.entityId,
                     "synapse",
                   )
                   .catch(() => null);
@@ -243,12 +248,11 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
             const { db } = ctx;
 
             // Fetch entitlements before the transaction (external call)
+            const target = userEntitlementCacheTarget(
+              observer.identityProviderId ?? observer.id,
+            );
             const entitlements = await billing
-              .getEntitlements(
-                "user",
-                observer.identityProviderId ?? observer.id,
-                "synapse",
-              )
+              .getEntitlements(target.entityType, target.entityId, "synapse")
               .catch(() => null);
 
             const encryptedKey = encrypt(key);
@@ -333,6 +337,7 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
           extractAccessToken,
           listVaultKeys,
           billing,
+          userEntitlementCacheTarget,
           isWithinLimit,
           DEFAULT_LIMITS,
           setVaultKey,

@@ -1,5 +1,11 @@
+import {
+  entitlementCacheTarget,
+  userEntitlementCacheTarget,
+} from "lib/billing/billingAccounts";
 import { readEntitlementFlag } from "lib/billing/entitlementValue";
 import { billing } from "lib/providers";
+
+import type { BillingEntity } from "lib/billing/billingAccounts";
 
 interface TenantContext {
   organizationId?: string;
@@ -24,21 +30,13 @@ interface AuditEvent {
  * so on-disk audit trails are not silently lost during outages.
  */
 const isAuditEnabled = async (context: TenantContext): Promise<boolean> => {
-  const checks: Array<{
-    entityType: "organization" | "user";
-    entityId: string;
-  }> = [];
+  const checks: BillingEntity[] = [];
 
-  if (context.organizationId) {
-    checks.push({
-      entityType: "organization",
-      entityId: context.organizationId,
-    });
-  }
+  if (context.organizationId)
+    checks.push(entitlementCacheTarget(context.organizationId));
 
-  if (context.userIdpId) {
-    checks.push({ entityType: "user", entityId: context.userIdpId });
-  }
+  if (context.userIdpId)
+    checks.push(userEntitlementCacheTarget(context.userIdpId));
 
   for (const { entityType, entityId } of checks) {
     const entitlements = await billing
