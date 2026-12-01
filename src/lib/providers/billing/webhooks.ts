@@ -6,6 +6,7 @@ import { Elysia, t } from "elysia";
 import {
   billingAccountEntities,
   clearCachedEntitlements,
+  entitlementCacheTarget,
   entityKey,
 } from "lib/billing/billingAccounts";
 import { forget } from "lib/billing/lastKnownEntitlements";
@@ -101,8 +102,7 @@ const parseEntitlementChange = (body: unknown): EntitlementChange | null => {
 
   let entity: BillingEntity | undefined;
 
-  if (organizationId)
-    entity = { entityType: "organization", entityId: organizationId };
+  if (organizationId) entity = entitlementCacheTarget(organizationId);
   else if ((entityType === "organization" || entityType === "user") && entityId)
     entity = { entityType, entityId };
 

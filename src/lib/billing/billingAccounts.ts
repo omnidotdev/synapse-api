@@ -10,6 +10,20 @@ export interface BillingEntity {
 }
 
 /**
+ * The billing provider cache target for a workspace (an Omni organization),
+ * keyed on the organization id Aether bills. The read path caches under it and
+ * an entitlement event clears it, so both derive it here and cannot drift
+ * apart.
+ * @param organizationId - The workspace's Omni organization id.
+ */
+export const entitlementCacheTarget = (
+  organizationId: string,
+): BillingEntity & { entityType: "organization" } => ({
+  entityType: "organization",
+  entityId: organizationId,
+});
+
+/**
  * Billing entities seen per Aether billing account. An entitlement event names
  * only the billing account, while the billing provider caches by entity, so
  * this maps the event back to the workspace (or user) keys it must drop.

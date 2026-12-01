@@ -1,6 +1,7 @@
 import { and, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 import { GraphQLError } from "graphql";
 
+import { entitlementCacheTarget } from "lib/billing/billingAccounts";
 import { apiKeyTable, usageEventTable, workspaceTable } from "lib/db/schema";
 
 import type { dbPool } from "lib/db";
@@ -34,7 +35,7 @@ export const workspaceBillingEntity = (key: {
 }): WorkspaceBillingEntity | null =>
   key.appId || !key.organizationId
     ? null
-    : { entityType: "organization", entityId: key.organizationId };
+    : entitlementCacheTarget(key.organizationId);
 
 /** Start of the current UTC calendar month (the request quota window) */
 export const startOfUtcMonth = (now = new Date()): Date =>

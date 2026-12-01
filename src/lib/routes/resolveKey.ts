@@ -32,7 +32,10 @@ import {
 import { billing } from "lib/providers";
 import { isVaultEnabled, resolveVaultKeys } from "lib/vault/client";
 
-import type { EntitlementsResponse } from "@omnidotdev/providers/billing";
+import type {
+  BillingProvider,
+  EntitlementsResponse,
+} from "@omnidotdev/providers/billing";
 import type { ProductScope } from "lib/billing/productScope";
 import type { PlanTier } from "lib/config/plans.config";
 
@@ -103,266 +106,282 @@ const planFromEntitlements = (
 };
 
 /**
- * Internal endpoint for gateway API key resolution
+ * Internal endpoint for gateway API key resolution.
+ * @param provider - Billing provider the key's entitlements are read through.
  */
-const resolveKeyRoute = new Elysia().post(
-  "/internal/resolve-key",
-  async ({ body, headers, set }) => {
-    const secret = headers["x-gateway-secret"];
+export const createResolveKeyRoute = (
+  provider: Pick<BillingProvider, "getEntitlementsResult">,
+) =>
+  new Elysia().post(
+    "/internal/resolve-key",
+    async ({ body, headers, set }) => {
+      const secret = headers["x-gateway-secret"];
 
-    if (
-      !GATEWAY_SECRET ||
-      !secret ||
-      !constantTimeEqual(secret, GATEWAY_SECRET)
-    ) {
-      set.status = 401;
-      return { error: "unauthorized" };
-    }
+      if (
+        !GATEWAY_SECRET ||
+        !secret ||
+        !constantTimeEqual(secret, GATEWAY_SECRET)
+      ) {
+        set.status = 401;
+        return { error: "unauthorized" };
+      }
 
-    const keyHash = hashApiKey(body.key);
+      const keyHash = hashApiKey(body.key);
 
-    const [apiKey] = await dbPool
-      .select()
-      .from(apiKeyTable)
-      .where(
-        and(eq(apiKeyTable.keyHash, keyHash), isNull(apiKeyTable.revokedAt)),
-      )
-      .limit(1);
+      const [apiKey] = await dbPool
+        .select()
+        .from(apiKeyTable)
+        .where(
+          and(eq(apiKeyTable.keyHash, keyHash), isNull(apiKeyTable.revokedAt)),
+        )
+        .limit(1);
 
-    if (!apiKey) {
-      set.status = 404;
-      return { error: "invalid_key" };
-    }
+      if (!apiKey) {
+        set.status = 404;
+        return { error: "invalid_key" };
+      }
 
-    if (apiKey.expiresAt && new Date(apiKey.expiresAt) < new Date()) {
-      set.status = 404;
-      return { error: "expired_key" };
-    }
+      if (apiKey.expiresAt && new Date(apiKey.expiresAt) < new Date()) {
+        set.status = 404;
+        return { error: "expired_key" };
+      }
 
-    // Update last_used_at (fire-and-forget)
-    const now = new Date().toISOString();
+      // Update last_used_at (fire-and-forget)
+      const now = new Date().toISOString();
 
-    dbPool
-      .update(apiKeyTable)
-      .set({ lastUsedAt: now, updatedAt: now })
-      .where(eq(apiKeyTable.id, apiKey.id))
-      .execute()
-      .catch(() => {});
-
-    const [user] = await dbPool
-      .select()
-      .from(userTable)
-      .where(eq(userTable.id, apiKey.userId))
-      .limit(1);
-
-    // A deleted account's keys are revoked, but refuse here too in case one
-    // survived (defense in depth)
-    if (!user || user.deletedAt) {
-      set.status = 404;
-      return { error: "user_not_found" };
-    }
-
-    // A key provisioned by another Omni product bills that product's entity, so
-    // its entitlements, tier, and quota come from the product, not the user's
-    // own Synapse account
-    let scope: ProductScope | null;
-    try {
-      scope = storedProductScope(apiKey);
-    } catch (err) {
-      console.error(
-        `[resolve-key] ${err instanceof Error ? err.message : "invalid product scope"} (key ${apiKey.id})`,
-      );
-      set.status = 500;
-      return { error: "key_misconfigured" };
-    }
-
-    // A direct key bills the workspace that owns it (the entity Synapse
-    // checkout subscribes). Null for product keys and legacy direct keys
-    const workspaceEntity = scope ? null : workspaceBillingEntity(apiKey);
-
-    // Fetch entitlements once for plan resolution and feature checks, from the
-    // entity this key bills (the product, the workspace, or the legacy key's
-    // owner). During an Aether outage the entity's last definite answer stands
-    // in for up to an hour (see lastKnownEntitlements)
-    const billed = scope
-      ? {
-          entityType: scope.billingEntity.entityType,
-          entityId: scope.billingEntity.entityId,
-          appId: scope.appId,
-        }
-      : workspaceEntity
-        ? {
-            entityType: workspaceEntity.entityType,
-            entityId: workspaceEntity.entityId,
-            appId: "synapse",
-          }
-        : {
-            entityType: "user",
-            entityId: user.identityProviderId,
-            appId: "synapse",
-          };
-    const entitlements = await resolveEntitlements(
-      billing,
-      billed.entityType,
-      billed.entityId,
-      billed.appId,
-    );
-
-    // Aether is authoritative for the tier. With no answer at all (no billing
-    // account, or an outage with nothing recent remembered) the key gets free
-    // limits. Never fall back to the persisted user.plan: it is the owner's
-    // personal tier, which may be stale after a missed downgrade webhook and
-    // never applies to a workspace or product key anyway
-    const plan = planFromEntitlements(entitlements);
-
-    // Backfill the DB so it tracks Aether's tier. Only for legacy user-billed
-    // keys with an Aether answer: user.plan is the user's own Synapse tier, and
-    // neither a product's nor a workspace's tier may overwrite it
-    if (entitlements && !scope && !workspaceEntity && plan !== user.plan) {
       dbPool
-        .update(userTable)
-        .set({ plan, updatedAt: new Date().toISOString() })
-        .where(eq(userTable.id, user.id))
+        .update(apiKeyTable)
+        .set({ lastUsedAt: now, updatedAt: now })
+        .where(eq(apiKeyTable.id, apiKey.id))
         .execute()
         .catch(() => {});
-    }
 
-    // Enforce byok_enabled entitlement before decrypting any keys
-    if (apiKey.mode === "byok") {
-      const byokEntitlement = entitlements?.entitlements?.find(
-        (e) => e.featureKey === "byok_enabled",
+      const [user] = await dbPool
+        .select()
+        .from(userTable)
+        .where(eq(userTable.id, apiKey.userId))
+        .limit(1);
+
+      // A deleted account's keys are revoked, but refuse here too in case one
+      // survived (defense in depth)
+      if (!user || user.deletedAt) {
+        set.status = 404;
+        return { error: "user_not_found" };
+      }
+
+      // A key provisioned by another Omni product bills that product's entity, so
+      // its entitlements, tier, and quota come from the product, not the user's
+      // own Synapse account
+      let scope: ProductScope | null;
+      try {
+        scope = storedProductScope(apiKey);
+      } catch (err) {
+        console.error(
+          `[resolve-key] ${err instanceof Error ? err.message : "invalid product scope"} (key ${apiKey.id})`,
+        );
+        set.status = 500;
+        return { error: "key_misconfigured" };
+      }
+
+      // A direct key bills the workspace that owns it (the entity Synapse
+      // checkout subscribes). Null for product keys and legacy direct keys
+      const workspaceEntity = scope ? null : workspaceBillingEntity(apiKey);
+
+      // Fetch entitlements once for plan resolution and feature checks, from the
+      // entity this key bills (the product, the workspace, or the legacy key's
+      // owner). During an Aether outage the entity's last definite answer stands
+      // in for up to an hour (see lastKnownEntitlements)
+      const billed = scope
+        ? {
+            entityType: scope.billingEntity.entityType,
+            entityId: scope.billingEntity.entityId,
+            appId: scope.appId,
+          }
+        : workspaceEntity
+          ? {
+              entityType: workspaceEntity.entityType,
+              entityId: workspaceEntity.entityId,
+              appId: "synapse",
+            }
+          : {
+              entityType: "user",
+              entityId: user.identityProviderId,
+              appId: "synapse",
+            };
+      const entitlements = await resolveEntitlements(
+        provider,
+        billed.entityType,
+        billed.entityId,
+        billed.appId,
       );
 
-      if (readEntitlementFlag(byokEntitlement?.value) === false) {
-        set.status = 403;
-        return { error: "byok_not_enabled" };
+      // Aether is authoritative for the tier. With no answer at all (no billing
+      // account, or an outage with nothing recent remembered) the key gets free
+      // limits. Never fall back to the persisted user.plan: it is the owner's
+      // personal tier, which may be stale after a missed downgrade webhook and
+      // never applies to a workspace or product key anyway
+      const plan = planFromEntitlements(entitlements);
+
+      // Backfill the DB so it tracks Aether's tier. Only for legacy user-billed
+      // keys with an Aether answer: user.plan is the user's own Synapse tier, and
+      // neither a product's nor a workspace's tier may overwrite it
+      if (entitlements && !scope && !workspaceEntity && plan !== user.plan) {
+        dbPool
+          .update(userTable)
+          .set({ plan, updatedAt: new Date().toISOString() })
+          .where(eq(userTable.id, user.id))
+          .execute()
+          .catch(() => {});
       }
-    }
 
-    // Enforce managed_keys_enabled entitlement for system-provisioned keys.
-    // Managed keys are auto-provisioned by other Omni apps (e.g. Beacon) and
-    // gated on the user's plan having managed-mode access.
-    if (apiKey.mode === "managed") {
-      const managedEntitlement = entitlements?.entitlements?.find(
-        (e) => e.featureKey === "managed_keys_enabled",
-      );
-
-      if (readEntitlementFlag(managedEntitlement?.value) === false) {
-        set.status = 403;
-        return { error: "managed_keys_not_enabled" };
-      }
-    }
-
-    // A product-scoped key is metered by the gateway against the product's own
-    // Aether meters; usage_event counts the user's direct Synapse traffic, so the
-    // Synapse monthly quota below applies to direct keys only
-    if (!scope) {
-      const since = startOfUtcMonth();
-      const monthlyRequests = workspaceEntity
-        ? await countWorkspaceRequests(dbPool, workspaceEntity.entityId, since)
-        : await countUserRequests(dbPool, apiKey.userId, since);
-
-      const rejection = checkMonthlyRequestQuota(
-        monthlyRequests,
-        entitlements,
-        plan,
-      );
-
-      if (rejection) {
-        set.status = 429;
-        return rejection;
-      }
-    }
-
-    let providerKeys: { provider: string; decryptedKey: string }[] = [];
-
-    if (apiKey.mode === "byok") {
-      if (isVaultEnabled()) {
-        // Resolve BYOK keys from Gatekeeper vault
-        const providers = ["anthropic", "openai", "google", "groq", "mistral"];
-        const vaultKeys = await resolveVaultKeys(
-          user.identityProviderId,
-          providers,
+      // Enforce byok_enabled entitlement before decrypting any keys
+      if (apiKey.mode === "byok") {
+        const byokEntitlement = entitlements?.entitlements?.find(
+          (e) => e.featureKey === "byok_enabled",
         );
 
-        providerKeys = vaultKeys.map((k) => ({
-          provider: k.provider,
-          decryptedKey: k.key,
-        }));
-      } else {
-        // Fall back to local DB decryption
-        const keys = await dbPool
-          .select()
-          .from(providerKeyTable)
-          .where(eq(providerKeyTable.userId, apiKey.userId));
+        if (readEntitlementFlag(byokEntitlement?.value) === false) {
+          set.status = 403;
+          return { error: "byok_not_enabled" };
+        }
+      }
 
-        providerKeys = keys.flatMap((k) => {
+      // Enforce managed_keys_enabled entitlement for system-provisioned keys.
+      // Managed keys are auto-provisioned by other Omni apps (e.g. Beacon) and
+      // gated on the user's plan having managed-mode access.
+      if (apiKey.mode === "managed") {
+        const managedEntitlement = entitlements?.entitlements?.find(
+          (e) => e.featureKey === "managed_keys_enabled",
+        );
+
+        if (readEntitlementFlag(managedEntitlement?.value) === false) {
+          set.status = 403;
+          return { error: "managed_keys_not_enabled" };
+        }
+      }
+
+      // A product-scoped key is metered by the gateway against the product's own
+      // Aether meters; usage_event counts the user's direct Synapse traffic, so the
+      // Synapse monthly quota below applies to direct keys only
+      if (!scope) {
+        const since = startOfUtcMonth();
+        const monthlyRequests = workspaceEntity
+          ? await countWorkspaceRequests(
+              dbPool,
+              workspaceEntity.entityId,
+              since,
+            )
+          : await countUserRequests(dbPool, apiKey.userId, since);
+
+        const rejection = checkMonthlyRequestQuota(
+          monthlyRequests,
+          entitlements,
+          plan,
+        );
+
+        if (rejection) {
+          set.status = 429;
+          return rejection;
+        }
+      }
+
+      let providerKeys: { provider: string; decryptedKey: string }[] = [];
+
+      if (apiKey.mode === "byok") {
+        if (isVaultEnabled()) {
+          // Resolve BYOK keys from Gatekeeper vault
+          const providers = [
+            "anthropic",
+            "openai",
+            "google",
+            "groq",
+            "mistral",
+          ];
+          const vaultKeys = await resolveVaultKeys(
+            user.identityProviderId,
+            providers,
+          );
+
+          providerKeys = vaultKeys.map((k) => ({
+            provider: k.provider,
+            decryptedKey: k.key,
+          }));
+        } else {
+          // Fall back to local DB decryption
+          const keys = await dbPool
+            .select()
+            .from(providerKeyTable)
+            .where(eq(providerKeyTable.userId, apiKey.userId));
+
+          providerKeys = keys.flatMap((k) => {
+            try {
+              return [
+                { provider: k.provider, decryptedKey: decrypt(k.encryptedKey) },
+              ];
+            } catch {
+              console.warn(
+                `failed to decrypt provider key for ${k.provider}, skipping`,
+              );
+              return [];
+            }
+          });
+        }
+      }
+
+      // Check per-key provider associations (works for any mode)
+      const linkedProviderKeys = await dbPool
+        .select({
+          provider: providerKeyTable.provider,
+          encryptedKey: providerKeyTable.encryptedKey,
+        })
+        .from(apiKeyProviderTable)
+        .innerJoin(
+          providerKeyTable,
+          eq(apiKeyProviderTable.providerKeyId, providerKeyTable.id),
+        )
+        .where(eq(apiKeyProviderTable.apiKeyId, apiKey.id));
+
+      if (linkedProviderKeys.length > 0) {
+        // Per-key links take precedence over account-level BYOK keys
+        providerKeys = linkedProviderKeys.flatMap((pk) => {
           try {
             return [
-              { provider: k.provider, decryptedKey: decrypt(k.encryptedKey) },
+              { provider: pk.provider, decryptedKey: decrypt(pk.encryptedKey) },
             ];
           } catch {
             console.warn(
-              `failed to decrypt provider key for ${k.provider}, skipping`,
+              `failed to decrypt linked provider key for ${pk.provider}, skipping`,
             );
             return [];
           }
         });
       }
-    }
 
-    // Check per-key provider associations (works for any mode)
-    const linkedProviderKeys = await dbPool
-      .select({
-        provider: providerKeyTable.provider,
-        encryptedKey: providerKeyTable.encryptedKey,
-      })
-      .from(apiKeyProviderTable)
-      .innerJoin(
-        providerKeyTable,
-        eq(apiKeyProviderTable.providerKeyId, providerKeyTable.id),
-      )
-      .where(eq(apiKeyProviderTable.apiKeyId, apiKey.id));
+      const rateLimits = PLAN_RATE_LIMITS[plan] ?? PLAN_RATE_LIMITS.free;
 
-    if (linkedProviderKeys.length > 0) {
-      // Per-key links take precedence over account-level BYOK keys
-      providerKeys = linkedProviderKeys.flatMap((pk) => {
-        try {
-          return [
-            { provider: pk.provider, decryptedKey: decrypt(pk.encryptedKey) },
-          ];
-        } catch {
-          console.warn(
-            `failed to decrypt linked provider key for ${pk.provider}, skipping`,
-          );
-          return [];
-        }
-      });
-    }
+      return {
+        userId: user.identityProviderId,
+        workspaceId: apiKey.workspaceId,
+        apiKeyId: apiKey.id,
+        mode: apiKey.mode,
+        plan,
+        rateLimits,
+        providerKeys,
+        // The gateway bills usage, credits, and entitlements against this product
+        // and entity. A direct key bills the gateway's own app (appId null) as
+        // the workspace that owns it; only a legacy key leaves both null, which
+        // the gateway bills as the key owner
+        appId: scope?.appId ?? null,
+        billingEntity: scope?.billingEntity ?? workspaceEntity,
+      };
+    },
+    {
+      body: t.Object({
+        key: t.String(),
+      }),
+    },
+  );
 
-    const rateLimits = PLAN_RATE_LIMITS[plan] ?? PLAN_RATE_LIMITS.free;
-
-    return {
-      userId: user.identityProviderId,
-      workspaceId: apiKey.workspaceId,
-      apiKeyId: apiKey.id,
-      mode: apiKey.mode,
-      plan,
-      rateLimits,
-      providerKeys,
-      // The gateway bills usage, credits, and entitlements against this product
-      // and entity. A direct key bills the gateway's own app (appId null) as
-      // the workspace that owns it; only a legacy key leaves both null, which
-      // the gateway bills as the key owner
-      appId: scope?.appId ?? null,
-      billingEntity: scope?.billingEntity ?? workspaceEntity,
-    };
-  },
-  {
-    body: t.Object({
-      key: t.String(),
-    }),
-  },
-);
+const resolveKeyRoute = createResolveKeyRoute(billing);
 
 export default resolveKeyRoute;

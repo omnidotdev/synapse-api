@@ -7,10 +7,15 @@ import { HttpResponse, http } from "msw";
 
 import { createBillingProvider } from "@omnidotdev/providers/billing";
 
-import { trackBillingAccounts } from "lib/billing/billingAccounts";
+import {
+	entitlementCacheTarget,
+	trackBillingAccounts,
+} from "lib/billing/billingAccounts";
 import { userTable } from "lib/db/schema";
+import { generateApiKey } from "lib/crypto";
 import { createBillingWebhook } from "lib/providers/billing/webhooks";
-import { userFactory } from "test/factories";
+import { createResolveKeyRoute } from "lib/routes/resolveKey";
+import { apiKeyFactory, userFactory } from "test/factories";
 import { mswServer } from "test/setup/mswServer";
 import { setupTestContext } from "test/setup/testContext";
 
@@ -320,5 +325,111 @@ describe("ignored entitlement events keep every cache", () => {
 			type: "aether.subscription.changed",
 		});
 		await expectNothingRefetched();
+	});
+});
+
+describe("the read path and the entitlement handler share one cache key", () => {
+	/** The gateway key resolution route, reading through the same provider */
+	const resolveKeyApp = new Elysia().use(createResolveKeyRoute(provider));
+
+	/** A direct key owned by a fresh workspace, billed to its own account */
+	const workspaceKey = async () => {
+		const organizationId = crypto.randomUUID();
+		billingAccounts[organizationId] = `cache-billing-account-${organizationId}`;
+		tiers[organizationId] = "pro";
+
+		const user = await userFactory.create(ctx.db);
+		const { raw, hash, hint } = generateApiKey();
+		await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			organizationId,
+			keyHash: hash,
+			keyHint: hint,
+		});
+
+		return {
+			organizationId,
+			billingAccountId: billingAccounts[organizationId],
+			raw,
+		};
+	};
+
+	/** Resolve a key through the real read path, as the gateway does */
+	const resolve = async (raw: string) => {
+		const res = await resolveKeyApp.handle(
+			new Request("http://test/internal/resolve-key", {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"x-gateway-secret": "test-gateway-secret",
+				},
+				body: JSON.stringify({ key: raw }),
+			}),
+		);
+		expect(res.status).toBe(200);
+	};
+
+	/**
+	 * Resolve a workspace's key, send a signed entitlement event naming its
+	 * billing account or the workspace itself through the real handler, then
+	 * resolve again
+	 * @returns The arguments the read path and the handler keyed the provider
+	 * cache on, and how many reads after the event reached Aether
+	 */
+	const readThenSend = async (
+		names: "workspace's billing account" | "workspace",
+	) => {
+		const { organizationId, billingAccountId, raw } = await workspaceKey();
+		const read = spyOn(provider, "getEntitlementsResult");
+		const invalidate = spyOn(provider, "invalidateCache");
+
+		try {
+			await resolve(raw);
+			await resolve(raw);
+			// The second read was served from the cache entry the first one wrote
+			expect(fetches[organizationId]).toBe(1);
+
+			const res = await send(
+				names === "workspace's billing account"
+					? envelope({ billingAccountId })
+					: envelope({ billingAccountId: "unseen", organizationId }),
+			);
+			expect(res.status).toBe(200);
+
+			fetches[organizationId] = 0;
+			await resolve(raw);
+
+			return {
+				target: entitlementCacheTarget(organizationId),
+				readArgs: read.mock.calls,
+				clearArgs: invalidate.mock.calls,
+				refetched: fetches[organizationId],
+			};
+		} finally {
+			read.mockRestore();
+			invalidate.mockRestore();
+		}
+	};
+
+	test.each([
+		"workspace's billing account",
+		"workspace",
+	] as const)("an event naming the %s clears the key the read wrote", async (names) => {
+		const { target, readArgs, clearArgs, refetched } =
+			await readThenSend(names);
+
+		// Both sides key on the shared helper's target, so neither can change its
+		// key shape alone
+		const { entityType, entityId } = target;
+
+		expect(readArgs).toEqual([
+			[entityType, entityId, "synapse"],
+			[entityType, entityId, "synapse"],
+			[entityType, entityId, "synapse"],
+		]);
+		expect(clearArgs).toEqual([[entityType, entityId]]);
+
+		// The provider cache entry the read wrote is gone
+		expect(refetched).toBe(1);
 	});
 });
