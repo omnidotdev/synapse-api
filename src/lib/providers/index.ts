@@ -9,6 +9,7 @@ import { createAuthzProvider } from "@omnidotdev/providers/authz";
 import { createBillingProvider } from "@omnidotdev/providers/billing";
 import { createEventsProvider } from "@omnidotdev/providers/events";
 
+import { trackBillingAccounts } from "lib/billing/billingAccounts";
 import {
   AUTHZ_API_URL,
   AUTHZ_SERVICE_KEY,
@@ -17,14 +18,23 @@ import {
   VORTEX_API_KEY,
   VORTEX_API_URL,
 } from "lib/config/env.config";
-import { authzProviderConfig, billingProviderConfig } from "./config";
+import {
+  BILLING_CACHE_TTL_MS,
+  authzProviderConfig,
+  billingProviderConfig,
+} from "./config";
 
 const authzConfig = authzProviderConfig(AUTHZ_API_URL, AUTHZ_SERVICE_KEY);
 
 export const authz = authzConfig ? createAuthzProvider(authzConfig) : null;
 
-export const billing = createBillingProvider(
-  billingProviderConfig(BILLING_BASE_URL, BILLING_SERVICE_API_KEY),
+// Tracked so an entitlement event naming only a billing account can drop the
+// cached entitlements of the workspaces (and users) read under it
+export const billing = trackBillingAccounts(
+  createBillingProvider(
+    billingProviderConfig(BILLING_BASE_URL, BILLING_SERVICE_API_KEY),
+  ),
+  BILLING_CACHE_TTL_MS,
 );
 
 export const events = createEventsProvider(
