@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/query-core";
 import { GraphQLError } from "graphql";
 import ms from "ms";
 
+import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
 import { AUTH_BASE_URL } from "lib/config/env.config";
 import { encrypt } from "lib/crypto";
 import { providerKeyTable } from "lib/db/schema";
@@ -71,7 +72,7 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
     // Resolve token (JWT or opaque) into user claims via providers
     // fetchQuery honors staleTime (ensureQueryData would serve the cached
     // claims until garbage collection)
-    const claims = await queryClient.fetchQuery({
+    const claims = await fetchWithOutageGrace(queryClient, {
       queryKey: ["UserInfo", { accessToken }],
       queryFn: () =>
         resolveAccessToken(accessToken, {
