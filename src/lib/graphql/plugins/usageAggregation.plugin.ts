@@ -3,7 +3,10 @@ import { EXPORTABLE } from "graphile-export";
 import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
-import { userEntitlementCacheTarget } from "lib/billing/billingAccounts";
+import {
+  identityProviderUserIdOf,
+  userEntitlementCacheTarget,
+} from "lib/billing/billingAccounts";
 import { ANALYTICS_RETENTION_DAYS as DEFAULT_RETENTION_DAYS } from "lib/config/planLimits.config";
 import { usageEventTable, workspaceTable } from "lib/db/schema";
 import { authz, billing } from "lib/providers";
@@ -84,6 +87,7 @@ const usageAggregationPlugin = makeExtendSchemaPlugin({
           sql,
           usageEventTable,
           workspaceTable,
+          identityProviderUserIdOf,
         ) =>
           async function usageBreakdown(
             _source: unknown,
@@ -137,9 +141,7 @@ const usageAggregationPlugin = makeExtendSchemaPlugin({
             // entity is used.
             const retentionTarget = args.workspaceId
               ? null
-              : userEntitlementCacheTarget(
-                  observer.identityProviderId ?? observer.id,
-                );
+              : userEntitlementCacheTarget(identityProviderUserIdOf(observer));
 
             const retentionEntitlements = retentionTarget?.entityId
               ? await billing
@@ -251,6 +253,7 @@ const usageAggregationPlugin = makeExtendSchemaPlugin({
           sql,
           usageEventTable,
           workspaceTable,
+          identityProviderUserIdOf,
         ],
       ),
     },

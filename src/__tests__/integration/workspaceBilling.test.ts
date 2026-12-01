@@ -39,7 +39,7 @@ describe("resolveKeyOrganization", () => {
 	test("an explicit workspace wins", async () => {
 		const organizationId = crypto.randomUUID();
 
-		expect(await resolveKeyOrganization(ctx.db, { organizationId })).toBe(
+		expect<string>(await resolveKeyOrganization(ctx.db, { organizationId })).toBe(
 			organizationId,
 		);
 	});
@@ -47,7 +47,7 @@ describe("resolveKeyOrganization", () => {
 	test("a workspace resource lends the key its organization", async () => {
 		const resource = await workspaceFactory.create(ctx.db);
 
-		expect(
+		expect<string>(
 			await resolveKeyOrganization(ctx.db, { workspaceId: resource.id }),
 		).toBe(resource.organizationId);
 	});

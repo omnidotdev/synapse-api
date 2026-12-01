@@ -5,6 +5,10 @@ process.env.ENCRYPTION_KEY = randomBytes(32).toString("base64");
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 
+import {
+  identityProviderUserIdOf,
+  organizationIdOf,
+} from "lib/billing/billingAccounts";
 import { logAuditEvent } from "lib/logging";
 import { billing } from "lib/providers";
 
@@ -25,9 +29,9 @@ describe("logAuditEvent gating by audit_logs entitlement", () => {
 
     await logAuditEvent(
       {
-        organizationId: "org-1",
+        organizationId: organizationIdOf({ organizationId: "org-1" }),
         userId: "user-1",
-        userIdpId: "idp-1",
+        userIdpId: identityProviderUserIdOf({ identityProviderId: "idp-1" }),
       },
       { action: "api_key.created", resource: "api_key", resourceId: "key-1" },
     );
@@ -50,7 +54,7 @@ describe("logAuditEvent gating by audit_logs entitlement", () => {
     const logSpy = spyOn(console, "log").mockImplementation(() => {});
 
     await logAuditEvent(
-      { organizationId: "org-1" },
+      { organizationId: organizationIdOf({ organizationId: "org-1" }) },
       { action: "workspace.created", resource: "workspace", resourceId: "ws-1" },
     );
 
@@ -68,7 +72,7 @@ describe("logAuditEvent gating by audit_logs entitlement", () => {
     const logSpy = spyOn(console, "log").mockImplementation(() => {});
 
     await logAuditEvent(
-      { organizationId: "org-1" },
+      { organizationId: organizationIdOf({ organizationId: "org-1" }) },
       { action: "workspace.deleted", resource: "workspace", resourceId: "ws-1" },
     );
 
@@ -87,7 +91,7 @@ describe("logAuditEvent gating by audit_logs entitlement", () => {
     const logSpy = spyOn(console, "log").mockImplementation(() => {});
 
     await logAuditEvent(
-      { userIdpId: "idp-1" },
+      { userIdpId: identityProviderUserIdOf({ identityProviderId: "idp-1" }) },
       { action: "api_key.revoked", resource: "api_key", resourceId: "key-1" },
     );
 

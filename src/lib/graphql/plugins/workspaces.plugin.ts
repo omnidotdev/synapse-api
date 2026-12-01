@@ -5,7 +5,11 @@ import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
 import { checkOrgPermission } from "lib/authz/orgPermission";
-import { entitlementCacheTarget } from "lib/billing/billingAccounts";
+import {
+  entitlementCacheTarget,
+  identityProviderUserIdOf,
+  organizationIdOf,
+} from "lib/billing/billingAccounts";
 import { isProdEnv } from "lib/config/env.config";
 import { MAX_WORKSPACES } from "lib/config/planLimits.config";
 import { apiKeyTable, workspaceTable } from "lib/db/schema";
@@ -169,6 +173,8 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           publish,
           events,
           logAuditEvent,
+          identityProviderUserIdOf,
+          organizationIdOf,
         ) =>
           async function addWorkspace(
             _source: unknown,
@@ -226,7 +232,7 @@ const workspacesPlugin = makeExtendSchemaPlugin({
             await assertOrgPermission(observer, organizationId, "admin");
 
             // Fetch entitlements before the transaction (external call)
-            const target = entitlementCacheTarget(organizationId);
+            const target = entitlementCacheTarget(organizationIdOf(args.input));
             const entitlements = await billing
               .getEntitlements(target.entityType, target.entityId, "synapse")
               .catch(() => null);
@@ -282,9 +288,9 @@ const workspacesPlugin = makeExtendSchemaPlugin({
             // Audit log (gated by audit_logs entitlement)
             void logAuditEvent(
               {
-                organizationId,
+                organizationId: organizationIdOf(args.input),
                 userId: observer.id,
-                userIdpId: observer.identityProviderId,
+                userIdpId: identityProviderUserIdOf(observer),
                 workspaceId: workspace.id,
               },
               {
@@ -310,6 +316,8 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           publish,
           events,
           logAuditEvent,
+          identityProviderUserIdOf,
+          organizationIdOf,
         ],
       ),
 
@@ -469,6 +477,8 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           publish,
           events,
           logAuditEvent,
+          identityProviderUserIdOf,
+          organizationIdOf,
         ) =>
           async function removeWorkspace(
             _source: unknown,
@@ -543,9 +553,9 @@ const workspacesPlugin = makeExtendSchemaPlugin({
               // Audit log (gated by audit_logs entitlement)
               void logAuditEvent(
                 {
-                  organizationId: deleted.organizationId,
+                  organizationId: organizationIdOf(deleted),
                   userId: observer.id,
-                  userIdpId: observer.identityProviderId,
+                  userIdpId: identityProviderUserIdOf(observer),
                   workspaceId: args.id,
                 },
                 {
@@ -571,6 +581,8 @@ const workspacesPlugin = makeExtendSchemaPlugin({
           publish,
           events,
           logAuditEvent,
+          identityProviderUserIdOf,
+          organizationIdOf,
         ],
       ),
     },

@@ -5,14 +5,19 @@ import {
 import { readEntitlementFlag } from "lib/billing/entitlementValue";
 import { billing } from "lib/providers";
 
-import type { BillingEntity } from "lib/billing/billingAccounts";
+import type {
+  BillingEntity,
+  IdentityProviderUserId,
+  OrganizationId,
+} from "lib/billing/billingAccounts";
 
 interface TenantContext {
-  organizationId?: string;
+  /** The workspace's Omni organization id (never its row id or slug) */
+  organizationId?: OrganizationId;
   workspaceId?: string;
   userId?: string;
   /** Identity provider ID for entitlement lookups (user.identityProviderId) */
-  userIdpId?: string;
+  userIdpId?: IdentityProviderUserId;
   requestId?: string;
 }
 

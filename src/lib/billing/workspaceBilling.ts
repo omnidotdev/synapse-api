@@ -1,9 +1,13 @@
 import { and, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
 import { GraphQLError } from "graphql";
 
-import { entitlementCacheTarget } from "lib/billing/billingAccounts";
+import {
+  entitlementCacheTarget,
+  organizationIdOf,
+} from "lib/billing/billingAccounts";
 import { apiKeyTable, usageEventTable, workspaceTable } from "lib/db/schema";
 
+import type { OrganizationId } from "lib/billing/billingAccounts";
 import type { dbPool } from "lib/db";
 
 /**
@@ -35,7 +39,9 @@ export const workspaceBillingEntity = (key: {
 }): WorkspaceBillingEntity | null =>
   key.appId || !key.organizationId
     ? null
-    : entitlementCacheTarget(key.organizationId);
+    : entitlementCacheTarget(
+        organizationIdOf({ organizationId: key.organizationId }),
+      );
 
 /** Start of the current UTC calendar month (the request quota window) */
 export const startOfUtcMonth = (now = new Date()): Date =>
@@ -127,7 +133,7 @@ export const countWorkspaceKeys = async (
 export const resolveKeyOrganization = async (
   db: Db,
   input: { organizationId?: string | null; workspaceId?: string | null },
-): Promise<string> => {
+): Promise<OrganizationId> => {
   let resourceOrganizationId: string | null = null;
 
   if (input.workspaceId) {
@@ -163,5 +169,5 @@ export const resolveKeyOrganization = async (
     });
   }
 
-  return organizationId;
+  return organizationIdOf({ organizationId });
 };

@@ -4,7 +4,10 @@ import { EXPORTABLE } from "graphile-export";
 import { gql, makeExtendSchemaPlugin } from "graphile-utils";
 import { GraphQLError } from "graphql";
 
-import { userEntitlementCacheTarget } from "lib/billing/billingAccounts";
+import {
+  identityProviderUserIdOf,
+  userEntitlementCacheTarget,
+} from "lib/billing/billingAccounts";
 import { MAX_PROVIDER_KEYS } from "lib/config/planLimits.config";
 import { encrypt } from "lib/crypto";
 import { providerKeyTable } from "lib/db/schema";
@@ -143,6 +146,7 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
           encrypt,
           and,
           eq,
+          identityProviderUserIdOf,
         ) =>
           async function setProviderKey(
             _source: unknown,
@@ -178,7 +182,7 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
 
               if (!isUpdate) {
                 const target = userEntitlementCacheTarget(
-                  observer.identityProviderId ?? observer.id,
+                  identityProviderUserIdOf(observer),
                 );
                 const entitlements = await billing
                   .getEntitlements(
@@ -249,7 +253,7 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
 
             // Fetch entitlements before the transaction (external call)
             const target = userEntitlementCacheTarget(
-              observer.identityProviderId ?? observer.id,
+              identityProviderUserIdOf(observer),
             );
             const entitlements = await billing
               .getEntitlements(target.entityType, target.entityId, "synapse")
@@ -348,6 +352,7 @@ const providerKeysPlugin = makeExtendSchemaPlugin({
           encrypt,
           and,
           eq,
+          identityProviderUserIdOf,
         ],
       ),
 
