@@ -1,7 +1,7 @@
 [test]
 env = ".env.test"
 timeout = 30000
-preload = ["./src/test/preload.ts"]
+preload = ["./src/test/env.ts", "./src/test/preload.ts"]
 coveragePathIgnorePatterns = [
   "**/generated/**",
   "__tests__/**",
