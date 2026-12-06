@@ -13,7 +13,7 @@ import { generateApiKey } from "lib/crypto";
 import { usageEventTable } from "lib/db/schema";
 import { events } from "lib/providers";
 import reportUsageRoute from "lib/routes/reportUsage";
-import { apiKeyFactory, userFactory } from "test/factories";
+import { apiKeyFactory, userFactory, workspaceFactory } from "test/factories";
 import { setupTestContext } from "test/setup/testContext";
 
 const GATEWAY_SECRET = "test-gateway-secret";
@@ -254,6 +254,52 @@ describe("POST /internal/report-usage", () => {
 			.from(usageEventTable)
 			.where(eq(usageEventTable.apiKeyId, apiKey.id));
 		expect(row?.workspaceId).toBeNull();
+	});
+
+	// A Synapse workspace id is not an Omni organization id: events must route
+	// to the organization the key belongs to, or to the user when it has none
+	test("routes usage events to the key's organization", async () => {
+		const user = await userFactory.create(ctx.db);
+		const workspace = await workspaceFactory.create(ctx.db);
+		const orgKey = await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			workspaceId: workspace.id,
+			organizationId: workspace.organizationId,
+		});
+		const workspaceKey = await apiKeyFactory.create(ctx.db, {
+			userId: user.id,
+			workspaceId: workspace.id,
+		});
+		const legacyKey = await apiKeyFactory.create(ctx.db, { userId: user.id });
+
+		const emitSpy = spyOn(events, "emit");
+		try {
+			const res = await reportUsage(
+				[orgKey, workspaceKey, legacyKey].map((key) => ({
+					eventId: randomUUID(),
+					userId: user.identityProviderId,
+					workspaceId: workspace.id,
+					apiKeyId: key.id,
+					provider: "anthropic",
+					model: "claude-haiku-5-5",
+					inputTokens: 1,
+					outputTokens: 1,
+					costCents: 0.01,
+					mode: "managed",
+				})),
+				GATEWAY_SECRET,
+			);
+			expect(res.status).toBe(200);
+
+			const organizationIds = emitSpy.mock.calls
+				.map(([event]) => event as { type: string; organizationId: string })
+				.filter((event) => event.type === "synapse.usage.recorded")
+				.map((event) => event.organizationId);
+			expect(organizationIds).not.toContain(workspace.id);
+			expect(organizationIds).toContain(workspace.organizationId);
+		} finally {
+			emitSpy.mockRestore();
+		}
 	});
 
 	test("stores sub-cent cost at the ledger's $0.0001 precision", async () => {

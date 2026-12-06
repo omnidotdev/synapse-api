@@ -7,7 +7,12 @@ import { GATEWAY_SECRET } from "lib/config/env.config";
 import { PLAN_RATE_LIMITS } from "lib/config/plans.config";
 import { constantTimeEqual } from "lib/crypto";
 import { dbPool } from "lib/db";
-import { apiKeyTable, usageEventTable, userTable } from "lib/db/schema";
+import {
+  apiKeyTable,
+  usageEventTable,
+  userTable,
+  workspaceTable,
+} from "lib/db/schema";
 import { publish } from "lib/events/publisher";
 import { events } from "lib/providers";
 
@@ -88,8 +93,16 @@ const reportUsageRoute = new Elysia().post(
         : [],
       reportedKeyIds.length
         ? dbPool
-            .select({ id: apiKeyTable.id })
+            .select({
+              id: apiKeyTable.id,
+              organizationId: apiKeyTable.organizationId,
+              workspaceOrganizationId: workspaceTable.organizationId,
+            })
             .from(apiKeyTable)
+            .leftJoin(
+              workspaceTable,
+              eq(workspaceTable.id, apiKeyTable.workspaceId),
+            )
             .where(inArray(apiKeyTable.id, reportedKeyIds))
         : [],
     ]);
@@ -100,6 +113,14 @@ const reportUsageRoute = new Elysia().post(
       internalIdByReported.set(u.identityProviderId, u.id);
     }
     const knownKeyIds = new Set(keys.map((k) => k.id));
+    // The Omni organization each key's events belong to: the organization the
+    // key bills, else the one owning its workspace. A Synapse workspace id is
+    // not an organization id, so it is never used as one
+    const organizationIdByKey = new Map<string, string>();
+    for (const k of keys) {
+      const organizationId = k.organizationId ?? k.workspaceOrganizationId;
+      if (organizationId) organizationIdByKey.set(k.id, organizationId);
+    }
 
     // Idempotency: the gateway reports at-least-once, so a lost HTTP response
     // triggers a retry that re-sends the identical batch. Derive a stable
@@ -143,6 +164,9 @@ const reportUsageRoute = new Elysia().post(
       .map(({ source: e, index, internalUserId }) => ({
         source: e,
         idpUserId: e.userId,
+        // Events route to the key's organization; a key with none (a legacy
+        // or product-scoped key) routes to its user, like other user events
+        organizationId: organizationIdByKey.get(e.apiKeyId) ?? e.userId,
         // A workspace id that is not a uuid cannot be stored; keep the event
         workspaceId:
           e.workspaceId && isUuid(e.workspaceId) ? e.workspaceId : undefined,
@@ -192,6 +216,7 @@ const reportUsageRoute = new Elysia().post(
     // is emitted under their own subject/organization.
     type Group = {
       idpUserId: string;
+      organizationId: string;
       workspaceId?: string;
       internalUserId: string;
       count: number;
@@ -199,9 +224,10 @@ const reportUsageRoute = new Elysia().post(
     };
     const groups = new Map<string, Group>();
     for (const p of newEvents) {
-      const key = `${p.idpUserId}:${p.workspaceId ?? ""}`;
+      const key = `${p.idpUserId}:${p.organizationId}:${p.workspaceId ?? ""}`;
       const group = groups.get(key) ?? {
         idpUserId: p.idpUserId,
+        organizationId: p.organizationId,
         workspaceId: p.workspaceId,
         internalUserId: p.internalUserId,
         count: 0,
@@ -214,7 +240,7 @@ const reportUsageRoute = new Elysia().post(
 
     // Publish usage events per identity (best-effort, fire-and-forget)
     for (const group of groups.values()) {
-      const organizationId = group.workspaceId ?? group.idpUserId;
+      const { organizationId } = group;
       const data = {
         count: group.count,
         userId: group.idpUserId,
@@ -252,12 +278,13 @@ const reportUsageRoute = new Elysia().post(
     // Keep one representative identity per internal user for the emitted event
     const identityByUser = new Map<
       string,
-      { idpUserId: string; workspaceId?: string }
+      { idpUserId: string; organizationId: string; workspaceId?: string }
     >();
     for (const group of groups.values()) {
       if (!identityByUser.has(group.internalUserId)) {
         identityByUser.set(group.internalUserId, {
           idpUserId: group.idpUserId,
+          organizationId: group.organizationId,
           workspaceId: group.workspaceId,
         });
       }
@@ -265,7 +292,7 @@ const reportUsageRoute = new Elysia().post(
 
     for (const [internalUserId, identity] of identityByUser) {
       const batchTokens = batchTokensByUser.get(internalUserId) ?? 0;
-      const organizationId = identity.workspaceId ?? identity.idpUserId;
+      const { organizationId } = identity;
 
       // noinspection ES6MissingAwait (fire-and-forget)
       void Promise.all([
