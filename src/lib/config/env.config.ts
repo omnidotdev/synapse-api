@@ -58,6 +58,15 @@ export const {
   USER_LOOKUP_SERVICE_KEY,
 } = process.env;
 
+/**
+ * Bearer key Gatekeeper presents to GET /account-export/:userId to collect a
+ * person's Synapse data for their "Download your data" archive. Read at
+ * request time, never cached. Unset or blank = the endpoint answers 503 and
+ * refuses every call
+ */
+export const accountExportServiceKey = (): string | undefined =>
+  process.env.ACCOUNT_EXPORT_SERVICE_KEY;
+
 export const isDevEnv = NODE_ENV === "development",
   isProdEnv = NODE_ENV === "production",
   protectRoutes = PROTECT_ROUTES !== "false";
@@ -83,6 +92,10 @@ if (!GATEWAY_URL)
     "GATEWAY_URL not set, revoked keys stay usable until the gateway key cache expires",
   );
 if (!AUTH_URL) console.warn("AUTH_URL not set, vault key proxying disabled");
+if (!accountExportServiceKey()?.trim())
+  console.warn(
+    "ACCOUNT_EXPORT_SERVICE_KEY not set, account data export disabled",
+  );
 if (!USER_LOOKUP_SERVICE_KEY)
   console.warn(
     "USER_LOOKUP_SERVICE_KEY not set, deleted-account reconcile disabled",
