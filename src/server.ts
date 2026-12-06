@@ -15,6 +15,7 @@ import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
 
+import accountExportRoute from "lib/accountExport/route";
 import appConfig from "lib/config/app.config";
 import {
   AUTHZ_API_URL,
@@ -228,6 +229,8 @@ const app = new Elysia({
   .use(reportUsageRoute)
   .use(dailyUsageRoute)
   .use(usageRoute)
+  // Gatekeeper's account export (authenticated by its service key)
+  .use(accountExportRoute)
   .use(webhooks)
   // organization-level authZ (safe no-op for non-org routes)
   .use(organizationMiddleware)
