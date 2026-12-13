@@ -96,6 +96,7 @@
   "overrides": {
     "graphql": "16.13.2",
     "grafast": "1.0.1",
-    "pg-sql2": "5.0.0-rc.5"
+    "pg-sql2": "5.0.0-rc.5",
+    "graphql-yoga": "^5.24.6"
   }
 }
