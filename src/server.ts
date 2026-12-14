@@ -36,8 +36,13 @@ import { dbPool, pgPool } from "lib/db";
 import ensureDatabase from "lib/db/ensureDatabase";
 import { closePublisher, initPublisher } from "lib/events/publisher";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
-import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
+import {
+  armorPlugin,
+  createAuthenticationPlugin,
+  useSafeQueryErrors,
+} from "lib/graphql/plugins";
 import { startDeletedAccountReconcile } from "lib/idp/reconcileSchedule";
+import { safeYogaLogger } from "lib/logging/logSafeError";
 import organizationMiddleware from "lib/middleware/organization.middleware";
 import {
   dailyUsageRoute,
@@ -247,11 +252,17 @@ const app = new Elysia({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
+      // Yoga logs the original of every error it masks, and a failed query's
+      // carries its parameters (an API key's hash, a user's email and name)
+      logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         createAuthenticationPlugin(),
         // disable GraphQL schema introspection in production to mitigate reverse engineering
         isProdEnv && useDisableIntrospection(),
+        // Before the trace records errors: a failed query's message carries
+        // the query's parameters (an API key's hash, an encrypted provider key)
+        useSafeQueryErrors(),
         // Record operation names and timing only: variables, results, the
         // document, and resolver args carry secrets (a new API key's raw
         // value) and personal data. The global provider is passed so spans
