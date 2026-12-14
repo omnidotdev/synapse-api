@@ -7,17 +7,23 @@ import { logSafeError } from "lib/logging/logSafeError";
 import type { Plugin } from "graphql-yoga";
 
 /** A GraphQL error restated by its failed query's driver error, if it has one */
-const toSafeError = (error: GraphQLError): GraphQLError =>
-  error.originalError instanceof DrizzleQueryError
-    ? new GraphQLError(logSafeError(error.originalError), {
-        nodes: error.nodes,
-        source: error.source,
-        positions: error.positions,
-        path: error.path,
-        originalError: error.originalError,
-        extensions: error.extensions,
-      })
-    : error;
+const toSafeError = (error: GraphQLError): GraphQLError => {
+  if (!(error.originalError instanceof DrizzleQueryError)) return error;
+
+  const message = logSafeError(error.originalError);
+  const { cause } = error.originalError;
+
+  return new GraphQLError(message, {
+    nodes: error.nodes,
+    source: error.source,
+    positions: error.positions,
+    path: error.path,
+    // The driver error rather than the query error: a GraphQL error takes its
+    // original error's stack, and a query error's stack opens with its message
+    originalError: cause instanceof Error ? cause : new Error(message),
+    extensions: error.extensions,
+  });
+};
 
 /**
  * Restate a failed query's GraphQL error by its driver error, since the query

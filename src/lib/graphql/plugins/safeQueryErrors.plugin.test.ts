@@ -51,6 +51,9 @@ describe("useSafeQueryErrors", () => {
       "failed query: deadlock detected",
     ]);
     expect(JSON.stringify(seen)).not.toContain("secret-key-hash");
+    expect(seen.map((error) => error.stack).join()).not.toContain(
+      "secret-key-hash",
+    );
     expect(body).not.toContain("secret-key-hash");
   });
 });
