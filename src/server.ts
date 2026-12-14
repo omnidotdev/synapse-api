@@ -42,6 +42,7 @@ import {
   useSafeQueryErrors,
 } from "lib/graphql/plugins";
 import { startDeletedAccountReconcile } from "lib/idp/reconcileSchedule";
+import { safeYogaLogger } from "lib/logging/logSafeError";
 import organizationMiddleware from "lib/middleware/organization.middleware";
 import {
   dailyUsageRoute,
@@ -251,6 +252,9 @@ const app = new Elysia({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
+      // Yoga logs the original of every error it masks, and a failed query's
+      // carries its parameters (an API key's hash, a user's email and name)
+      logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         createAuthenticationPlugin(),
