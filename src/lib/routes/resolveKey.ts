@@ -2,6 +2,7 @@ import { isWithinLimit } from "@omnidotdev/providers/billing";
 import { and, eq, isNull } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
+import { createKeyCreatorAccess } from "lib/authz/keyCreatorAccess";
 import {
   identityProviderUserIdOf,
   userEntitlementCacheTarget,
@@ -18,7 +19,7 @@ import {
   startOfUtcMonth,
   workspaceBillingEntity,
 } from "lib/billing/workspaceBilling";
-import { GATEWAY_SECRET } from "lib/config/env.config";
+import { GATEWAY_SECRET, isProdEnv } from "lib/config/env.config";
 import { PLAN_RATE_LIMITS } from "lib/config/plans.config";
 import {
   PLAN_REQUEST_LIMITS,
@@ -32,14 +33,16 @@ import {
   apiKeyTable,
   providerKeyTable,
   userTable,
+  workspaceTable,
 } from "lib/db/schema";
-import { billing } from "lib/providers";
+import { authz, billing } from "lib/providers";
 import { isVaultEnabled, resolveVaultKeys } from "lib/vault/client";
 
 import type {
   BillingProvider,
   EntitlementsResponse,
 } from "@omnidotdev/providers/billing";
+import type { CheckCreatorAccess } from "lib/authz/keyCreatorAccess";
 import type { ProductScope } from "lib/billing/productScope";
 import type { PlanTier } from "lib/config/plans.config";
 
@@ -110,11 +113,57 @@ const planFromEntitlements = (
 };
 
 /**
+ * The workspace a key acts in and the relation its creator must still hold
+ * there, or `null` when the key is not bound to a workspace.
+ *
+ * A direct workspace key (`organization_id` set, no product) was created by a
+ * workspace admin, so its creator must still be one. A legacy key scoped only
+ * to a Synapse workspace resource predates workspace ownership and needs its
+ * creator to still be a member of that resource's workspace. Product-scoped
+ * and managed keys are provisioned and checked by the product that owns them,
+ * and legacy unscoped keys bill only their owner
+ */
+const creatorAccessRequirement = async (key: {
+  appId: string | null;
+  organizationId: string | null;
+  workspaceId: string | null;
+}): Promise<{
+  organizationId: string;
+  relation: "admin" | "member";
+} | null> => {
+  if (key.appId) return null;
+
+  if (key.organizationId)
+    return { organizationId: key.organizationId, relation: "admin" };
+
+  if (!key.workspaceId) return null;
+
+  const [workspace] = await dbPool
+    .select({ organizationId: workspaceTable.organizationId })
+    .from(workspaceTable)
+    .where(eq(workspaceTable.id, key.workspaceId))
+    .limit(1);
+
+  // A resource that no longer exists binds the key to no workspace
+  return workspace
+    ? { organizationId: workspace.organizationId, relation: "member" }
+    : null;
+};
+
+const checkKeyCreatorAccess = createKeyCreatorAccess({
+  authz,
+  isProd: isProdEnv,
+});
+
+/**
  * Internal endpoint for gateway API key resolution.
  * @param provider - Billing provider the key's entitlements are read through.
+ * @param checkCreatorAccess - Live check that a workspace key's creator still
+ * holds the role the key needs in its workspace.
  */
 export const createResolveKeyRoute = (
   provider: Pick<BillingProvider, "getEntitlementsResult">,
+  checkCreatorAccess: CheckCreatorAccess = checkKeyCreatorAccess,
 ) =>
   new Elysia().post(
     "/internal/resolve-key",
@@ -171,6 +220,32 @@ export const createResolveKeyRoute = (
       if (!user || user.deletedAt) {
         set.status = 404;
         return { error: "user_not_found" };
+      }
+
+      // A workspace key acts as its creator inside the workspace, so it stops
+      // working once the creator leaves or loses the role the key needs. The
+      // gateway caches only successful answers, so a refusal is never cached
+      const requirement = await creatorAccessRequirement(apiKey);
+
+      if (requirement) {
+        const access = await checkCreatorAccess(
+          user.identityProviderId,
+          requirement.organizationId,
+          requirement.relation,
+        );
+
+        if (access === "denied") {
+          console.warn(
+            `[resolve-key] key ${apiKey.id} refused: its creator no longer holds ${requirement.relation} in its workspace`,
+          );
+          set.status = 404;
+          return { error: "creator_access_revoked" };
+        }
+
+        if (access === "unavailable") {
+          set.status = 503;
+          return { error: "authorization_unavailable" };
+        }
       }
 
       // A key provisioned by another Omni product bills that product's entity, so
