@@ -392,10 +392,12 @@ export const handleUserDeleted = async (
  * Revoke the direct workspace keys a member created in an organization before
  * `before`, and evict them from the gateway.
  *
- * A workspace key is one owned by the organization (`organization_id`) or
- * scoped to one of its Synapse workspace resources. Product keys billed to the
- * organization are left alone: the product that provisioned them decides who
- * may use them. The cutoff is the event's time, capped at now, so a replayed
+ * A workspace key is one owned by the organization (`organization_id`), which
+ * takes an admin, or a legacy key scoped only to one of its Synapse workspace
+ * resources, which takes a member. `lostRole` picks which go: `member` (they
+ * left) revokes both, `admin` (they were demoted to member) only the owned
+ * ones. Product keys billed to the organization are left alone: the product
+ * that provisioned them decides who may use them. The cutoff is the event's time, capped at now, so a replayed
  * or late event cannot revoke a key created after the change it reports.
  * Idempotent: already revoked keys are skipped
  */
@@ -403,10 +405,12 @@ const revokeMemberWorkspaceKeys = async ({
   organizationId,
   identityProviderId,
   before,
+  lostRole,
 }: {
   organizationId: string;
   identityProviderId: string;
   before: Date;
+  lostRole: "member" | "admin";
 }): Promise<{ userFound: boolean; revoked: number }> => {
   const [user] = await dbPool
     .select({ id: userTable.id })
@@ -416,11 +420,16 @@ const revokeMemberWorkspaceKeys = async ({
 
   if (!user) return { userFound: false, revoked: 0 };
 
-  const workspaces = await dbPool
-    .select({ id: workspaceTable.id })
-    .from(workspaceTable)
-    .where(eq(workspaceTable.organizationId, organizationId));
-  const workspaceIds = workspaces.map((w) => w.id);
+  // Resource-scoped legacy keys only need membership, so a demotion keeps them
+  const workspaceIds =
+    lostRole === "member"
+      ? (
+          await dbPool
+            .select({ id: workspaceTable.id })
+            .from(workspaceTable)
+            .where(eq(workspaceTable.organizationId, organizationId))
+        ).map((w) => w.id)
+      : [];
 
   const cutoff = new Date(Math.min(before.getTime(), Date.now()));
   const now = new Date().toISOString();
@@ -461,6 +470,7 @@ export const handleMemberRemoved = async (
     organizationId,
     identityProviderId: userId,
     before: new Date(timestamp),
+    lostRole: "member",
   });
 
   // Receipt line: only opaque ids and counts
@@ -501,6 +511,7 @@ export const handleMemberRoleChanged = async (
     organizationId,
     identityProviderId: userId,
     before: new Date(timestamp),
+    lostRole: "admin",
   });
 
   console.info(

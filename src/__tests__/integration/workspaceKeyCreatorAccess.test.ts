@@ -332,9 +332,15 @@ describe("IDP membership events revoke workspace keys", () => {
 	test("member.role_changed to member revokes the keys only an admin may hold", async () => {
 		captureEvictions();
 		const organizationId = crypto.randomUUID();
+		const workspace = await workspaceFactory.create(ctx.db, { organizationId });
 		const member = await userFactory.create(ctx.db);
 		const key = await seedKey(member.id, {
 			organizationId,
+			createdAt: minutesAgo(10),
+		});
+		// a legacy resource-scoped key only needs membership, which they keep
+		const resourceScoped = await seedKey(member.id, {
+			workspaceId: workspace.id,
 			createdAt: minutesAgo(10),
 		});
 
@@ -349,6 +355,7 @@ describe("IDP membership events revoke workspace keys", () => {
 
 		expect(res.status).toBe(200);
 		expect(await revokedAt(key.apiKey.id)).not.toBeNull();
+		expect(await revokedAt(resourceScoped.apiKey.id)).toBeNull();
 	});
 
 	test("member.role_changed between admin and owner keeps the keys", async () => {
