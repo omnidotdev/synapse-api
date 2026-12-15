@@ -1,5 +1,6 @@
 /**
- * IDP webhook handler for account and organization lifecycle events.
+ * IDP webhook handler for account, organization, and membership lifecycle
+ * events.
  *
  * `user.deleted` erases the person's data (keeping, as revoked and
  * pseudonymous tombstones, only what a surviving workspace bills), and
@@ -9,11 +10,17 @@
  * that follows fails. The erase runs in one transaction; on failure the
  * webhook returns 500 and the event bus retries, and every step is
  * idempotent, so a redelivery of an already-processed event is a no-op.
+ *
+ * `member.removed`, and a `member.role_changed` that drops a member below
+ * admin, revoke the workspace keys that member created there, since creating
+ * one needs a workspace admin. Only keys created before the event are
+ * revoked, so a stale or replayed event never revokes a key made after the
+ * member came back or was promoted again.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 
-import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { Elysia, t } from "elysia";
 
 import { AUTH_WEBHOOK_SECRET } from "lib/config/env.config";
@@ -40,7 +47,36 @@ interface UserDeletedPayload {
   userId: string;
 }
 
-type IDPWebhookPayload = OrganizationDeletedPayload | UserDeletedPayload;
+type MemberRole = "owner" | "admin" | "member";
+
+interface MemberRemovedPayload {
+  eventType: "member.removed";
+  organizationId: string;
+  /** IDP user id (Synapse `user.identity_provider_id`) */
+  userId: string;
+  /** When the membership ended (the CloudEvent `time`) */
+  timestamp: string;
+}
+
+interface MemberRoleChangedPayload {
+  eventType: "member.role_changed";
+  organizationId: string;
+  /** IDP user id (Synapse `user.identity_provider_id`) */
+  userId: string;
+  oldRole?: MemberRole;
+  newRole?: MemberRole;
+  /** When the role changed (the CloudEvent `time`) */
+  timestamp: string;
+}
+
+type IDPWebhookPayload =
+  | OrganizationDeletedPayload
+  | UserDeletedPayload
+  | MemberRemovedPayload
+  | MemberRoleChangedPayload;
+
+/** Roles that may hold a workspace's direct keys (creating one needs admin) */
+const KEY_HOLDER_ROLES: readonly string[] = ["owner", "admin"];
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -353,6 +389,178 @@ export const handleUserDeleted = async (
 };
 
 /**
+ * Revoke the direct workspace keys a member created in an organization before
+ * `before`, and evict them from the gateway.
+ *
+ * A workspace key is one owned by the organization (`organization_id`), which
+ * takes an admin, or a legacy key scoped only to one of its Synapse workspace
+ * resources, which takes a member. `lostRole` picks which go: `member` (they
+ * left) revokes both, `admin` (they were demoted to member) only the owned
+ * ones. Product keys billed to the organization are left alone: the product
+ * that provisioned them decides who may use them. The cutoff is the event's time, capped at now, so a replayed
+ * or late event cannot revoke a key created after the change it reports.
+ * Idempotent: already revoked keys are skipped
+ */
+const revokeMemberWorkspaceKeys = async ({
+  organizationId,
+  identityProviderId,
+  before,
+  lostRole,
+}: {
+  organizationId: string;
+  identityProviderId: string;
+  before: Date;
+  lostRole: "member" | "admin";
+}): Promise<{ userFound: boolean; revoked: number }> => {
+  const [user] = await dbPool
+    .select({ id: userTable.id })
+    .from(userTable)
+    .where(eq(userTable.identityProviderId, identityProviderId))
+    .limit(1);
+
+  if (!user) return { userFound: false, revoked: 0 };
+
+  // Resource-scoped legacy keys only need membership, so a demotion keeps them
+  const workspaceIds =
+    lostRole === "member"
+      ? (
+          await dbPool
+            .select({ id: workspaceTable.id })
+            .from(workspaceTable)
+            .where(eq(workspaceTable.organizationId, organizationId))
+        ).map((w) => w.id)
+      : [];
+
+  const cutoff = new Date(Math.min(before.getTime(), Date.now()));
+  const now = new Date().toISOString();
+
+  const revoked = await dbPool
+    .update(apiKeyTable)
+    .set({ revokedAt: now, updatedAt: now })
+    .where(
+      and(
+        eq(apiKeyTable.userId, user.id),
+        isNull(apiKeyTable.appId),
+        isNull(apiKeyTable.revokedAt),
+        lt(apiKeyTable.createdAt, cutoff.toISOString()),
+        or(
+          eq(apiKeyTable.organizationId, organizationId),
+          ...(workspaceIds.length > 0
+            ? [inArray(apiKeyTable.workspaceId, workspaceIds)]
+            : []),
+        ),
+      ),
+    )
+    .returning({ keyHash: apiKeyTable.keyHash });
+  evictKeys(revoked.map((k) => k.keyHash));
+
+  return { userFound: true, revoked: revoked.length };
+};
+
+/**
+ * Handle a member leaving or being removed from an organization: the
+ * workspace keys they created there stop working
+ */
+export const handleMemberRemoved = async (
+  payload: MemberRemovedPayload,
+): Promise<void> => {
+  const { organizationId, userId, timestamp } = payload;
+
+  const result = await revokeMemberWorkspaceKeys({
+    organizationId,
+    identityProviderId: userId,
+    before: new Date(timestamp),
+    lostRole: "member",
+  });
+
+  // Receipt line: only opaque ids and counts
+  console.info(
+    JSON.stringify({
+      type: "idp_webhook_processed",
+      event: "member.removed",
+      organizationId,
+      userId,
+      userFound: result.userFound,
+      apiKeysRevoked: result.revoked,
+      timestamp: new Date().toISOString(),
+    }),
+  );
+};
+
+/**
+ * Handle a member's role change: dropping below admin revokes the workspace
+ * keys they created there, since only an admin may hold one. Without the new
+ * role there is nothing to decide here; resolve-key's live check of the
+ * creator's role still refuses the keys
+ */
+export const handleMemberRoleChanged = async (
+  payload: MemberRoleChangedPayload,
+): Promise<void> => {
+  const { organizationId, userId, newRole, timestamp } = payload;
+
+  if (!newRole) {
+    console.warn(
+      `[IDP] member.role_changed for org ${organizationId} carries no newRole, key revocation skipped`,
+    );
+    return;
+  }
+
+  if (KEY_HOLDER_ROLES.includes(newRole)) return;
+
+  const result = await revokeMemberWorkspaceKeys({
+    organizationId,
+    identityProviderId: userId,
+    before: new Date(timestamp),
+    lostRole: "admin",
+  });
+
+  console.info(
+    JSON.stringify({
+      type: "idp_webhook_processed",
+      event: "member.role_changed",
+      organizationId,
+      userId,
+      newRole,
+      userFound: result.userFound,
+      apiKeysRevoked: result.revoked,
+      timestamp: new Date().toISOString(),
+    }),
+  );
+};
+
+/**
+ * Whether a payload's ids and time are well formed. Ids are UUID columns, so
+ * a malformed one is refused up front instead of failing the query on every
+ * retry, and a membership event without a parseable time cannot be bounded
+ * against replays. Clock skew between Gatekeeper and this database can leave
+ * a key made in the moment before the change unrevoked; resolve-key's live
+ * check of the creator still refuses it
+ */
+const isWellFormed = (body: IDPWebhookPayload): boolean => {
+  if (typeof body !== "object" || body === null) return false;
+
+  const isUuid = (value: unknown) =>
+    typeof value === "string" && UUID_PATTERN.test(value);
+
+  switch (body.eventType) {
+    case "user.deleted":
+      return isUuid(body.userId);
+    case "organization.deleted":
+      return isUuid(body.organizationId);
+    case "member.removed":
+    case "member.role_changed":
+      return (
+        isUuid(body.userId) &&
+        isUuid(body.organizationId) &&
+        typeof body.timestamp === "string" &&
+        !Number.isNaN(Date.parse(body.timestamp))
+      );
+    default:
+      return true;
+  }
+};
+
+/**
  * IDP webhook receiver.
  * Receives account and organization lifecycle events from the IDP.
  *
@@ -397,15 +605,7 @@ const idpWebhook = new Elysia().post(
         return { error: "Invalid payload" };
       }
 
-      // Ids are UUID columns: refuse a malformed one up front instead of
-      // failing the query on every retry
-      const targetId =
-        body.eventType === "user.deleted" ? body.userId : body.organizationId;
-      if (
-        (body.eventType === "user.deleted" ||
-          body.eventType === "organization.deleted") &&
-        !(typeof targetId === "string" && UUID_PATTERN.test(targetId))
-      ) {
+      if (!isWellFormed(body)) {
         set.status = 400;
         return { error: "Invalid payload" };
       }
@@ -416,6 +616,12 @@ const idpWebhook = new Elysia().post(
           break;
         case "user.deleted":
           await handleUserDeleted(body);
+          break;
+        case "member.removed":
+          await handleMemberRemoved(body);
+          break;
+        case "member.role_changed":
+          await handleMemberRoleChanged(body);
           break;
         default:
           console.warn(
