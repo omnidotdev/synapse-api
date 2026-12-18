@@ -15,6 +15,7 @@ type PlanRateLimits = {
 // These hardcoded defaults are the canonical plan-level rate limits; individual
 // overrides are resolved at key-resolution time via Aether's entity-scoped
 // entitlements, so there is no plan-template endpoint to sync from at startup
+// catalog-snapshot: synapse requests_per_minute managed_token_budget (omni-api planConfigs.ts)
 const PLAN_RATE_LIMITS: Record<PlanTier, PlanRateLimits> = {
   free: {
     requestsPerMinute: 60,
