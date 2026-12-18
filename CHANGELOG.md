@@ -1,5 +1,13 @@
 # @omnidotdev/synapse-api
 
+## 0.1.1
+
+### Patch Changes
+
+- [#122](https://github.com/omnidotdev/synapse-api/pull/122) [`da532dc`](https://github.com/omnidotdev/synapse-api/commit/da532dc9097b10b6c700b979a26925184db962e9) Thanks [@coopbri](https://github.com/coopbri)! - Security: dependency update. The GraphQL server now runs GraphQL Yoga 5, the version the API is built and tested against, instead of an older copy with an unpatched dependency advisory. Errors for malformed or invalid GraphQL requests now include an error code (`extensions.code`)
+
+- [#125](https://github.com/omnidotdev/synapse-api/pull/125) [`27b601e`](https://github.com/omnidotdev/synapse-api/commit/27b601edaa38879b3da36ea62108dc1b4440cd7f) Thanks [@coopbri](https://github.com/coopbri)! - A workspace API key now stops working when the person who created it leaves the workspace or is no longer one of its admins. Each key is checked against the creator's current role when the gateway resolves it, and a member removal or demotion from the identity provider revokes the keys they created there right away. Keys created after the change are left alone, so a late or repeated notice cannot revoke a newer key.
+
 ## 0.1.0
 
 ### Minor Changes
