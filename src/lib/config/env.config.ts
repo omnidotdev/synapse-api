@@ -85,7 +85,7 @@ export const accountExportServiceKey = (): string | undefined =>
  * tokens, checked by userinfo
  */
 export const authAudiences = (
-  AUTH_AUDIENCE ??
+  AUTH_AUDIENCE?.trim() ||
   "https://api.synapse.omni.dev,https://gateway.beacon.omni.dev"
 )
   .split(",")
@@ -93,7 +93,15 @@ export const authAudiences = (
   .filter(Boolean);
 
 /** Whether a JWT refused for its audience is refused (`enforce`) or logged */
-export const enforceAuthAudience = AUTH_AUDIENCE_MODE?.trim() === "enforce";
+const audienceMode = AUTH_AUDIENCE_MODE?.trim().toLowerCase() || "log";
+
+export const enforceAuthAudience = audienceMode === "enforce";
+
+if (!["log", "enforce"].includes(audienceMode)) {
+  console.warn(
+    `AUTH_AUDIENCE_MODE "${AUTH_AUDIENCE_MODE}" not recognized, using log`,
+  );
+}
 
 export const isDevEnv = NODE_ENV === "development",
   isProdEnv = NODE_ENV === "production",
