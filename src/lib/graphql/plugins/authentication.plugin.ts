@@ -1,11 +1,8 @@
 import { useGenericAuth } from "@envelop/generic-auth";
-import { resolveAccessToken } from "@omnidotdev/providers/auth";
-import { QueryClient } from "@tanstack/query-core";
+import { AuthenticationError as TokenError } from "@omnidotdev/providers/auth";
 import { GraphQLError } from "graphql";
-import ms from "ms";
 
-import { fetchWithOutageGrace } from "lib/auth/userInfoOutage";
-import { AUTH_BASE_URL } from "lib/config/env.config";
+import { getSynapseTokenVerifier } from "lib/auth/accessToken";
 import { encrypt } from "lib/crypto";
 import { providerKeyTable } from "lib/db/schema";
 import { upsertActiveUser } from "lib/users/activeUser";
@@ -26,23 +23,6 @@ class AuthenticationError extends Error {
 
 /** Thrown for a token whose account has been deleted */
 class DeletedAccountError extends Error {}
-
-/**
- * Every token (JWT or opaque) is checked against the IDP's userinfo endpoint
- * (a JWT is also verified against the JWKS), so a token the IDP no longer
- * honors stops resolving. The claims are cached per token for 30 seconds;
- * deleted accounts are refused on every request by the tombstone check
- * regardless of the cache
- */
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      retry: false,
-      staleTime: ms("30s"),
-      gcTime: ms("1m"),
-    },
-  },
-});
 
 /** The 401 a deleted account's token gets, whatever the operation */
 const deletedAccountError = () =>
@@ -69,26 +49,12 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
       );
     }
 
-    // Resolve token (JWT or opaque) into user claims via providers
-    // fetchQuery honors staleTime (ensureQueryData would serve the cached
-    // claims until garbage collection)
-    const claims = await fetchWithOutageGrace(queryClient, {
-      queryKey: ["UserInfo", { accessToken }],
-      queryFn: () =>
-        resolveAccessToken(accessToken, {
-          authBaseUrl: AUTH_BASE_URL!,
-          userinfoUrl: `${AUTH_BASE_URL}/oauth2/userinfo`,
-        }),
-    });
-
-    if (!claims) {
-      if (process.env.PROTECT_ROUTES === "false") return null;
-
-      throw new AuthenticationError(
-        "Invalid access token or request failed",
-        "INVALID_CLAIMS",
-      );
-    }
+    // Every token (JWT or opaque) is checked against the IDP's userinfo
+    // endpoint, so a token the IDP no longer honors stops resolving within
+    // 30 seconds; a JWT must also carry a valid signature and an audience
+    // this API accepts (see lib/auth/accessToken). Deleted accounts are
+    // refused on every request by the tombstone check regardless of the cache
+    const claims = await getSynapseTokenVerifier().verify(accessToken);
 
     const user = await upsertActiveUser(ctx.db, {
       identityProviderId: claims.sub,
@@ -120,7 +86,7 @@ const resolveUser: ResolveUserFn<SelectUser, GraphQLContext> = async (ctx) => {
       throw deletedAccountError();
     }
 
-    if (err instanceof AuthenticationError) {
+    if (err instanceof AuthenticationError || err instanceof TokenError) {
       console.error(`[Auth] ${err.code}: ${err.message}`);
     } else {
       console.error("[Auth] Unexpected error:", err);
