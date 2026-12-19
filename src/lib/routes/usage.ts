@@ -1,6 +1,6 @@
 import { Elysia } from "elysia";
 
-import { getSynapseTokenVerifier } from "lib/auth/accessToken";
+import { userTokenVerifier } from "lib/auth/userToken";
 import {
   AUTH_BASE_URL,
   BILLING_BASE_URL,
@@ -9,6 +9,7 @@ import {
 import { dbPool } from "lib/db";
 import { upsertActiveUser } from "lib/users/activeUser";
 
+import type { AccessTokenVerifier } from "@omnidotdev/providers/auth";
 import type { SelectUser } from "lib/db/schema";
 
 /**
@@ -19,15 +20,18 @@ import type { SelectUser } from "lib/db/schema";
  * revoked, banned, or deleted account's token is refused rather than trusted
  * until it expires. Returns null when unauthenticated or when the account has
  * been deleted
+ * @param authorization - The request's Authorization header
+ * @param verifier - Access token verifier override (tests)
  */
 export const resolveUserFromBearer = async (
   authorization: string | null,
+  verifier: Pick<AccessTokenVerifier, "verify"> = userTokenVerifier,
 ): Promise<SelectUser | null> => {
   const token = authorization?.split("Bearer ")[1];
 
   if (!token || !AUTH_BASE_URL) return null;
 
-  const claims = await getSynapseTokenVerifier().verify(token);
+  const { claims } = await verifier.verify(token);
 
   if (!claims?.sub) return null;
 

@@ -14,10 +14,15 @@ export const {
    */
   AUTH_AUDIENCE,
   /**
-   * `log` (default) still accepts a JWT refused for its audience and logs it;
-   * `enforce` refuses it
+   * `log` (default when unset) still accepts a token issued for another API or
+   * client and logs it; `enforce` refuses it
    */
   AUTH_AUDIENCE_MODE,
+  /**
+   * First-party OAuth client ids (comma-separated) whose opaque access tokens
+   * the user routes accept. Unset accepts an opaque token from any client
+   */
+  AUTH_CLIENT_IDS,
   GRAPHQL_MAX_COMPLEXITY_COST,
   CORS_ALLOWED_ORIGINS = "http://localhost:3000",
   /** Secret for verifying auth webhook signatures */
@@ -91,17 +96,6 @@ export const authAudiences = (
   .split(",")
   .map((audience) => audience.trim().replace(/\/+$/, ""))
   .filter(Boolean);
-
-/** Whether a JWT refused for its audience is refused (`enforce`) or logged */
-const audienceMode = AUTH_AUDIENCE_MODE?.trim().toLowerCase() || "log";
-
-export const enforceAuthAudience = audienceMode === "enforce";
-
-if (!["log", "enforce"].includes(audienceMode)) {
-  console.warn(
-    `AUTH_AUDIENCE_MODE "${AUTH_AUDIENCE_MODE}" not recognized, using log`,
-  );
-}
 
 export const isDevEnv = NODE_ENV === "development",
   isProdEnv = NODE_ENV === "production",
