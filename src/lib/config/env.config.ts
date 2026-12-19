@@ -20,7 +20,8 @@ export const {
   AUTH_AUDIENCE_MODE,
   /**
    * First-party OAuth client ids (comma-separated) whose opaque access tokens
-   * the user routes accept. Unset accepts an opaque token from any client
+   * the user routes accept. Unset, an opaque token from any client is
+   * accepted and logged in `log` mode and refused in `enforce` mode
    */
   AUTH_CLIENT_IDS,
   GRAPHQL_MAX_COMPLEXITY_COST,
