@@ -39,6 +39,7 @@ import createGraphqlContext from "lib/graphql/createGraphqlContext";
 import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
 import { startDeletedAccountReconcile } from "lib/idp/reconcileSchedule";
 import organizationMiddleware from "lib/middleware/organization.middleware";
+import { rateLimitKey } from "lib/rateLimit/clientKey";
 import {
   dailyUsageRoute,
   provisionKeyRoute,
@@ -240,6 +241,8 @@ const app = new Elysia({
     rateLimit({
       max: 100,
       duration: 60_000,
+      // the client the proxy recorded, never the ingress itself
+      generator: (request, server) => rateLimitKey(request, server),
     }),
   )
   .use(
