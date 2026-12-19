@@ -26,14 +26,21 @@ testPublicJwk.use = "sig";
 testPublicJwk.alg = "RS256";
 
 /**
- * Generate a valid test JWT.
+ * Generate a valid test JWT: a Gatekeeper access token minted for this API
+ * (its audience, plus the userinfo one, and a `scope` claim) unless the claims
+ * say otherwise
  */
 export const generateTestToken = async (
   claims: { sub: string } & Record<string, unknown> = { sub: TEST_USER_ID },
 ): Promise<string> => {
   const now = Math.floor(Date.now() / 1000);
 
-  return new SignJWT(claims)
+  return new SignJWT({
+    aud: ["https://api.synapse.omni.dev", `${AUTH_BASE_URL}/oauth2/userinfo`],
+    azp: "synapse-test-client",
+    scope: "openid profile email",
+    ...claims,
+  })
     .setProtectedHeader({ alg: "RS256", kid: "test-key-id" })
     .setIssuer(AUTH_BASE_URL)
     .setIssuedAt(now)
@@ -50,8 +57,8 @@ export const TEST_TOKEN = await generateTestToken();
  * Create a MSW server with mocked OIDC calls.
  */
 export const mswServer = setupServer(
-  // Mock JWKS endpoint for JWT verification
-  http.get(`${AUTH_BASE_URL}/.well-known/jwks.json`, () => {
+  // Mock JWKS endpoint for JWT verification (Gatekeeper serves `/jwks`)
+  http.get(`${AUTH_BASE_URL}/jwks`, () => {
     return HttpResponse.json({
       keys: [testPublicJwk],
     });

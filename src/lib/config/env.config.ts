@@ -8,6 +8,21 @@ export const {
   HOST = "0.0.0.0",
   DATABASE_URL,
   AUTH_BASE_URL = "https://localhost:8000",
+  /**
+   * Accepted `aud` of Gatekeeper JWT access tokens on the user routes,
+   * comma-separated (see `authAudiences`)
+   */
+  AUTH_AUDIENCE,
+  /**
+   * `log` (default when unset) still accepts a token issued for another API or
+   * client and logs it; `enforce` refuses it
+   */
+  AUTH_AUDIENCE_MODE,
+  /**
+   * First-party OAuth client ids (comma-separated) whose opaque access tokens
+   * the user routes accept. Unset accepts an opaque token from any client
+   */
+  AUTH_CLIENT_IDS,
   GRAPHQL_MAX_COMPLEXITY_COST,
   CORS_ALLOWED_ORIGINS = "http://localhost:3000",
   /** Secret for verifying auth webhook signatures */
@@ -66,6 +81,21 @@ export const {
  */
 export const accountExportServiceKey = (): string | undefined =>
   process.env.ACCOUNT_EXPORT_SERVICE_KEY;
+
+/**
+ * Audiences a Gatekeeper JWT access token must name on the user routes:
+ * this API's own, plus Beacon's gateway, because beacon-app manages a member's
+ * provider keys through this API with its own session token (minted for
+ * https://gateway.beacon.omni.dev). Synapse's own web sessions use opaque
+ * tokens, checked by userinfo
+ */
+export const authAudiences = (
+  AUTH_AUDIENCE?.trim() ||
+  "https://api.synapse.omni.dev,https://gateway.beacon.omni.dev"
+)
+  .split(",")
+  .map((audience) => audience.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
 
 export const isDevEnv = NODE_ENV === "development",
   isProdEnv = NODE_ENV === "production",
