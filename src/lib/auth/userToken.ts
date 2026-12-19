@@ -39,14 +39,16 @@ const accessTokenMode = resolveAccessTokenMode(AUTH_AUDIENCE_MODE);
 
 /**
  * Userinfo cache: a token's claims are reused for at most 30 seconds, so a
- * token the identity provider stops honoring stops resolving quickly
+ * token the identity provider stops honoring stops resolving quickly. They are
+ * kept 5 minutes after their last fetch, the verifier's grace for riding out an
+ * identity provider outage
  */
 const authQueryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: false,
       staleTime: ms("30s"),
-      gcTime: ms("1m"),
+      gcTime: ms("5m"),
     },
   },
 });

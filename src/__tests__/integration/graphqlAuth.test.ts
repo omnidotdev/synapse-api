@@ -4,6 +4,7 @@ import {
   createAuthQueryClient,
   resolveAccessTokenMode,
 } from "@omnidotdev/providers/auth";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createUserTokenVerifier } from "lib/auth/userToken";
 import { AUTH_BASE_URL } from "lib/config/env.config";
 import { resolveUserFromBearer } from "lib/routes/usage";
@@ -235,6 +236,34 @@ describe("user token audience and client", () => {
         enforce.verifier,
       ),
     ).rejects.toThrow();
+  });
+
+  test("refuses a JWT not signed with EdDSA in log mode without asking userinfo", async () => {
+    const userinfo = userinfoWithClients();
+    const { privateKey, publicKey } = await generateKeyPair("RS256");
+    const jwk = await exportJWK(publicKey);
+    mswServer.use(
+      http.get(`${AUTH_BASE_URL}/jwks`, () =>
+        HttpResponse.json({
+          keys: [{ ...jwk, kid: "rsa-key", alg: "RS256", use: "sig" }],
+        }),
+      ),
+    );
+    const now = Math.floor(Date.now() / 1000);
+    const token = await new SignJWT({
+      sub: TEST_USER.id,
+      aud: ["https://api.synapse.omni.dev", `${AUTH_BASE_URL}/oauth2/userinfo`],
+      scope: "openid profile email",
+    })
+      .setProtectedHeader({ alg: "RS256", kid: "rsa-key" })
+      .setIssuer(AUTH_BASE_URL)
+      .setIssuedAt(now)
+      .setExpirationTime(now + 3600)
+      .sign(privateKey);
+    const { verifier } = makeVerifier("log");
+
+    expect((await whoAmI(token, verifier)).status).toBe(401);
+    expect(userinfo.calls).toBe(0);
   });
 
   test("refuses an ID token in enforce mode without asking userinfo", async () => {
