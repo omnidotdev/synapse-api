@@ -14,9 +14,14 @@ import {
  * process's pid, and labels beside it (`.host`, `.pidns`, `.boot-id`) say
  * where that pid lives (see containerOwner), so the orphan cleanup removes
  * only containers whose run has verifiably exited, never a concurrent run's
- * live database
+ * live database.
+ *
+ * Checkouts that predate the owner labels removed EVERY container labeled
+ * `synapse-api-test` at startup, whoever ran it. This key deliberately differs
+ * from that one, so a run still on that code never matches, and never
+ * removes, this run's container
  */
-const CONTAINER_LABEL = "synapse-api-test";
+export const CONTAINER_LABEL = "synapse-api.test-db";
 const POSTGRES_IMAGE = "postgres:16-alpine";
 const POSTGRES_USER = "test";
 const POSTGRES_PASSWORD = "test";
@@ -28,9 +33,26 @@ const POSTGRES_DB = "synapse_api_test";
  * `docker run -d` prints, except when docker run fails, before an ID exists
  */
 const CONTAINER_NAME = `synapse-api-test-postgres-${process.pid}-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-// Per-run port so concurrent test runs (this repo and other services on the
-// same machine) never collide on a fixed port
-const POSTGRES_PORT = String(20000 + Math.floor(Math.random() * 40000));
+
+/**
+ * Pick a port nothing is listening on, so concurrent runs (this repo in
+ * another worktree, or other services) never collide. A random pick could
+ * land on a port already in use or in the ephemeral range
+ */
+const findFreePort = (): number => {
+  const probe = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: { data: () => {} },
+  });
+  const { port } = probe;
+
+  probe.stop(true);
+
+  return port;
+};
+
+const POSTGRES_PORT = String(findFreePort());
 
 interface PostgresContainer {
   getConnectionUri: () => string;
@@ -195,7 +217,9 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
   // Start the container, publishing the per-run Postgres port to the host. A
   // published port (rather than `--network host`) stays portable: Docker
   // Desktop on macOS does not expose host-networked container ports to the
-  // host, so `-p` is required there, and it works identically on Linux CI
+  // host, so `-p` is required there, and it works identically on Linux CI.
+  // Published on loopback only: the server trusts every connection, so it
+  // must never be reachable from the network
   const startResult = Bun.spawnSync({
     cmd: [
       "docker",
@@ -207,7 +231,7 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
         ([key, value]) => ["--label", `${key}=${value}`],
       ),
       "-p",
-      `${POSTGRES_PORT}:${POSTGRES_PORT}`,
+      `127.0.0.1:${POSTGRES_PORT}:${POSTGRES_PORT}`,
       "-e",
       `POSTGRES_USER=${POSTGRES_USER}`,
       "-e",

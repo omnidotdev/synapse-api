@@ -55,8 +55,10 @@ export const currentOwner = (): ContainerOwner => ({
 });
 
 /**
- * The labels naming an owner. The pid stays the bare value of `labelKey`, so
- * checkouts that predate the other labels still read it
+ * The labels naming an owner, with the pid as the bare value of `labelKey`.
+ * Checkouts that predate these labels removed every container carrying their
+ * own label key, whoever ran it, so `labelKey` must be a key they never
+ * filtered on (see CONTAINER_LABEL in startPostgresContainer)
  */
 export const ownerLabels = (
   labelKey: string,
