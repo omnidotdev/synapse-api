@@ -11,7 +11,6 @@ import { SECURITY_HEADERS } from "@omnidotdev/providers/server";
 import { trace } from "@opentelemetry/api";
 import { sql } from "drizzle-orm";
 import { Elysia } from "elysia";
-import { rateLimit } from "elysia-rate-limit";
 import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
@@ -39,7 +38,7 @@ import createGraphqlContext from "lib/graphql/createGraphqlContext";
 import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
 import { startDeletedAccountReconcile } from "lib/idp/reconcileSchedule";
 import organizationMiddleware from "lib/middleware/organization.middleware";
-import { rateLimitKey } from "lib/rateLimit/clientKey";
+import { globalRateLimit } from "lib/rateLimit/clientKey";
 import {
   dailyUsageRoute,
   provisionKeyRoute,
@@ -237,14 +236,7 @@ const app = new Elysia({
   // organization-level authZ (safe no-op for non-org routes)
   .use(organizationMiddleware)
   // rate limiting (applies to external routes below)
-  .use(
-    rateLimit({
-      max: 100,
-      duration: 60_000,
-      // the client the proxy recorded, never the ingress itself
-      generator: (request, server) => rateLimitKey(request, server),
-    }),
-  )
+  .use(globalRateLimit())
   .use(
     yoga({
       schema,
