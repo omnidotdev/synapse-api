@@ -1,5 +1,21 @@
 # @omnidotdev/synapse-api
 
+## 0.1.1
+
+### Patch Changes
+
+- [#122](https://github.com/omnidotdev/synapse-api/pull/122) [`da532dc`](https://github.com/omnidotdev/synapse-api/commit/da532dc9097b10b6c700b979a26925184db962e9) Thanks [@coopbri](https://github.com/coopbri)! - Security: dependency update. The GraphQL server now runs GraphQL Yoga 5, the version the API is built and tested against, instead of an older copy with an unpatched dependency advisory. Errors for malformed or invalid GraphQL requests now include an error code (`extensions.code`)
+
+- [#133](https://github.com/omnidotdev/synapse-api/pull/133) [`c030f70`](https://github.com/omnidotdev/synapse-api/commit/c030f708d31bdc03897a27a1e5aadb354885c47c) Thanks [@coopbri](https://github.com/coopbri)! - GraphQL requests that repeat the same fragments many times are now priced quickly, so they can no longer slow the API down.
+
+- [#128](https://github.com/omnidotdev/synapse-api/pull/128) [`31214ca`](https://github.com/omnidotdev/synapse-api/commit/31214ca426df7710cb70426939f816546fe145ee) Thanks [@coopbri](https://github.com/coopbri)! - Synapse now accepts only EdDSA-signed sign-in tokens, matching Omni's identity service.
+
+- [#130](https://github.com/omnidotdev/synapse-api/pull/130) [`51ecfdb`](https://github.com/omnidotdev/synapse-api/commit/51ecfdbb4ff946219318555da04804cc27802007) Thanks [@coopbri](https://github.com/coopbri)! - Rate limits now apply per client instead of being shared by everyone behind the proxy.
+
+- [#127](https://github.com/omnidotdev/synapse-api/pull/127) [`b5ced58`](https://github.com/omnidotdev/synapse-api/commit/b5ced5877533d1c63734c0ddb95afae637c738fd) Thanks [@coopbri](https://github.com/coopbri)! - Synapse now records requests made with sign-in tokens issued for other apps. Nothing is refused yet.
+
+- [#125](https://github.com/omnidotdev/synapse-api/pull/125) [`27b601e`](https://github.com/omnidotdev/synapse-api/commit/27b601edaa38879b3da36ea62108dc1b4440cd7f) Thanks [@coopbri](https://github.com/coopbri)! - A workspace API key now stops working when the person who created it leaves the workspace or is no longer one of its admins. Each key is checked against the creator's current role when the gateway resolves it, and a member removal or demotion from the identity provider revokes the keys they created there right away. Keys created after the change are left alone, so a late or repeated notice cannot revoke a newer key.
+
 ## 0.1.0
 
 ### Minor Changes
