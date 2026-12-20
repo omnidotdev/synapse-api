@@ -8,6 +8,13 @@ import {
   isOrphanedContainer,
   ownerLabels,
 } from "./containerOwner";
+import {
+  POSTGRES_CONTAINER_PORT,
+  PUBLISH_POSTGRES_ON_LOOPBACK,
+  assertContainerRunning,
+  isContainerRunning,
+  readPublishedPort,
+} from "./containerPort";
 
 /**
  * Label key on this repo's test containers. Its value is the owning test
@@ -34,26 +41,6 @@ const POSTGRES_DB = "synapse_api_test";
  */
 const CONTAINER_NAME = `synapse-api-test-postgres-${process.pid}-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
 
-/**
- * Pick a port nothing is listening on, so concurrent runs (this repo in
- * another worktree, or other services) never collide. A random pick could
- * land on a port already in use or in the ephemeral range
- */
-const findFreePort = (): number => {
-  const probe = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: { data: () => {} },
-  });
-  const { port } = probe;
-
-  probe.stop(true);
-
-  return port;
-};
-
-const POSTGRES_PORT = String(findFreePort());
-
 interface PostgresContainer {
   getConnectionUri: () => string;
   stop: () => Promise<void>;
@@ -63,27 +50,27 @@ let container: PostgresContainer | null = null;
 
 /**
  * Wait for PostgreSQL to be ready to accept connections.
- * Uses pg_isready first, then verifies with an actual query. Both go over TCP:
- * the image's entrypoint first runs a socket-only server to initialize the
- * database, then restarts it, so a socket check can pass before the server
- * the tests connect to is up
+ * Uses pg_isready first, then verifies with an actual query. Both run inside
+ * this run's container, by ID, and go over TCP: the image's entrypoint first
+ * runs a socket-only server to initialize the database, then restarts it, so
+ * a socket check can pass before the server the tests connect to is up. A
+ * container that exits fails the wait at once instead of timing out
  */
 const waitForPostgres = async (
-  containerName: string,
+  containerId: string,
   // initdb alone can take tens of seconds on a loaded machine (several suites
   // starting containers at once), so allow well beyond a quiet start
   timeoutMs = 120_000,
 ): Promise<void> => {
   const startTime = Date.now();
 
-  // Wait for pg_isready
-  while (Date.now() - startTime < timeoutMs) {
-    const result = Bun.spawnSync({
+  const check = (cmd: string[]): boolean =>
+    Bun.spawnSync({
       cmd: [
         "docker",
         "exec",
-        containerName,
-        "pg_isready",
+        containerId,
+        ...cmd,
         "-h",
         "127.0.0.1",
         "-U",
@@ -91,46 +78,21 @@ const waitForPostgres = async (
         "-d",
         POSTGRES_DB,
         "-p",
-        POSTGRES_PORT,
+        String(POSTGRES_CONTAINER_PORT),
       ],
-    });
+    }).exitCode === 0;
 
-    if (result.exitCode === 0) {
-      break;
+  // Wait for pg_isready, then verify with an actual query
+  for (const cmd of [["pg_isready"], ["psql", "-c", "SELECT 1"]]) {
+    while (!check(cmd)) {
+      assertContainerRunning(containerId);
+      if (Date.now() - startTime >= timeoutMs) {
+        throw new Error(`PostgreSQL not ready after ${timeoutMs}ms`);
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-
-  // Verify with actual query to ensure database is ready
-  while (Date.now() - startTime < timeoutMs) {
-    const result = Bun.spawnSync({
-      cmd: [
-        "docker",
-        "exec",
-        containerName,
-        "psql",
-        "-h",
-        "127.0.0.1",
-        "-U",
-        POSTGRES_USER,
-        "-d",
-        POSTGRES_DB,
-        "-p",
-        POSTGRES_PORT,
-        "-c",
-        "SELECT 1",
-      ],
-    });
-
-    if (result.exitCode === 0) {
-      return;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
-  throw new Error(`PostgreSQL not ready after ${timeoutMs}ms`);
 };
 
 /** Whether a process with this pid is still running */
@@ -211,15 +173,11 @@ export const cleanupOrphanedContainers = async (): Promise<void> => {
 };
 
 /**
- * Start a PostgreSQL container for testing using Docker directly.
+ * Start a PostgreSQL container for testing using Docker directly. Postgres is
+ * published on a loopback port Docker picks (see containerPort), and the run
+ * connects only to the port Docker reports for this container's ID
  */
 export const startPostgresContainer = async (): Promise<PostgresContainer> => {
-  // Start the container, publishing the per-run Postgres port to the host. A
-  // published port (rather than `--network host`) stays portable: Docker
-  // Desktop on macOS does not expose host-networked container ports to the
-  // host, so `-p` is required there, and it works identically on Linux CI.
-  // Published on loopback only: the server trusts every connection, so it
-  // must never be reachable from the network
   const startResult = Bun.spawnSync({
     cmd: [
       "docker",
@@ -231,7 +189,7 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
         ([key, value]) => ["--label", `${key}=${value}`],
       ),
       "-p",
-      `127.0.0.1:${POSTGRES_PORT}:${POSTGRES_PORT}`,
+      PUBLISH_POSTGRES_ON_LOOPBACK,
       "-e",
       `POSTGRES_USER=${POSTGRES_USER}`,
       "-e",
@@ -240,11 +198,7 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
       `POSTGRES_DB=${POSTGRES_DB}`,
       "-e",
       "POSTGRES_HOST_AUTH_METHOD=trust",
-      "-e",
-      `PGPORT=${POSTGRES_PORT}`,
       POSTGRES_IMAGE,
-      "-c",
-      `port=${POSTGRES_PORT}`,
     ],
   });
 
@@ -283,10 +237,9 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     stdio: ["ignore", "ignore", "ignore"],
   }).unref();
 
-  const connectionUri = `postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${POSTGRES_DB}`;
-
-  // Tracked before the wait, so a start that never becomes ready is still
-  // torn down
+  // Tracked before the port read and the wait, so a start that never becomes
+  // ready is still torn down
+  let connectionUri = "";
   container = {
     getConnectionUri: () => connectionUri,
     stop: async () => {
@@ -294,8 +247,18 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
     },
   };
 
-  // Wait for PostgreSQL to be ready
+  const port = readPublishedPort(containerId);
+  connectionUri = `postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${port}/${POSTGRES_DB}`;
+
   await waitForPostgres(containerId);
+
+  // Still this run's container, still on the port Docker reported for it
+  if (
+    !isContainerRunning(containerId) ||
+    readPublishedPort(containerId) !== port
+  ) {
+    throw new Error(`Test database container ${containerId} did not stay up`);
+  }
 
   return container;
 };
