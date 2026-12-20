@@ -6,7 +6,7 @@ import {
   readPublishedPort,
 } from "./containerPort";
 
-import type { Docker } from "./containerPort";
+import type { Docker } from "./containerOwner";
 
 /** A docker stand-in answering `inspect` and `port` for one container */
 const fakeDocker =

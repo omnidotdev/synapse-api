@@ -5,20 +5,15 @@
  * bind, and binding loopback keeps the trust-auth server off the network
  */
 
+import { docker } from "./containerOwner";
+
+import type { Docker } from "./containerOwner";
+
 /** The port Postgres listens on inside the container */
 export const POSTGRES_CONTAINER_PORT = 5432;
 
 /** The `-p` value that publishes Postgres on a Docker-assigned loopback port */
 export const PUBLISH_POSTGRES_ON_LOOPBACK = `127.0.0.1::${POSTGRES_CONTAINER_PORT}`;
-
-/** Runs a docker command, returning its exit code and stdout */
-export type Docker = (args: string[]) => { exitCode: number; stdout: string };
-
-export const docker: Docker = (args) => {
-  const result = Bun.spawnSync({ cmd: ["docker", ...args] });
-
-  return { exitCode: result.exitCode, stdout: result.stdout.toString() };
-};
 
 /** Whether the container with this ID is running */
 export const isContainerRunning = (
