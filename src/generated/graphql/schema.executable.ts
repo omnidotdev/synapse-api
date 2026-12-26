@@ -1341,6 +1341,32 @@ const assertOrgMembership = async (observerIdpId, organizationId) => {
     }
   });
 };
+const decideKeyMode = (mode, entitlements) => {
+  if (mode !== "byok" && mode !== "managed") return {
+    ok: !1,
+    code: "BAD_USER_INPUT",
+    message: 'Invalid key mode. Use "byok" or "managed"'
+  };
+  if (mode === "byok") return {
+    ok: !0,
+    mode
+  };
+  if (!entitlements) return {
+    ok: !1,
+    code: "SERVICE_UNAVAILABLE",
+    message: "Billing is unavailable right now. Try again in a minute"
+  };
+  const tier = entitlements.entitlements?.find(e => e.featureKey === "tier")?.value;
+  if (tier !== "pro" && tier !== "team") return {
+    ok: !1,
+    code: "FORBIDDEN",
+    message: "Credit-billed keys come with Synapse Pro and Team. Upgrade, or create a key that uses your own provider keys"
+  };
+  return {
+    ok: !0,
+    mode
+  };
+};
 const DEFAULT_LIMITS = {
   max_api_keys: {
     free: 3,
@@ -3356,7 +3382,7 @@ export const objects = {
               code: "BAD_USER_INPUT"
             }
           });
-          if (mode !== "byok") throw new GraphQLError('Invalid key mode. Only "byok" is allowed', {
+          if (mode !== "byok" && mode !== "managed") throw new GraphQLError('Invalid key mode. Use "byok" or "managed"', {
             extensions: {
               code: "BAD_USER_INPUT"
             }
@@ -3365,7 +3391,13 @@ export const objects = {
           await assertOrgPermission(observer, organizationId, "admin");
           const target = entitlementCacheTarget(organizationId),
             entitlements = await billing.getEntitlements(target.entityType, target.entityId, "synapse").catch(() => null),
-            {
+            decision = decideKeyMode(mode, entitlements);
+          if (!decision.ok) throw new GraphQLError(decision.message, {
+            extensions: {
+              code: decision.code
+            }
+          });
+          const {
               raw,
               hash,
               hint

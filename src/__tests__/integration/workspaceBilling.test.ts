@@ -71,7 +71,7 @@ describe("resolveKeyOrganization", () => {
 });
 
 describe("workspace counters", () => {
-	test("count every member's active user keys, never managed or revoked ones", async () => {
+	test("count every key the workspace's admins created, never revoked or product keys", async () => {
 		const organizationId = crypto.randomUUID();
 		const alice = await userFactory.create(ctx.db);
 		const bob = await userFactory.create(ctx.db);
@@ -83,10 +83,19 @@ describe("workspace counters", () => {
 			organizationId,
 			revokedAt: new Date().toISOString(),
 		});
+		// A credit-billed key an admin created counts like any other
 		await apiKeyFactory.create(ctx.db, {
 			userId: bob.id,
 			organizationId,
 			mode: "managed",
+		});
+		// A key another Omni product provisioned carries no workspace
+		await apiKeyFactory.create(ctx.db, {
+			userId: bob.id,
+			mode: "managed",
+			appId: "facet",
+			billingEntityType: "user",
+			billingEntityId: bob.identityProviderId,
 		});
 		// Another workspace's key
 		await apiKeyFactory.create(ctx.db, {
@@ -94,7 +103,7 @@ describe("workspace counters", () => {
 			organizationId: crypto.randomUUID(),
 		});
 
-		expect(await countWorkspaceKeys(ctx.db, organizationId)).toBe(2);
+		expect(await countWorkspaceKeys(ctx.db, organizationId)).toBe(3);
 	});
 
 	test("count requests from every key in the workspace this month", async () => {
