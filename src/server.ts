@@ -35,8 +35,14 @@ import { dbPool, pgPool } from "lib/db";
 import ensureDatabase from "lib/db/ensureDatabase";
 import { closePublisher, initPublisher } from "lib/events/publisher";
 import createGraphqlContext from "lib/graphql/createGraphqlContext";
-import { armorPlugin, createAuthenticationPlugin } from "lib/graphql/plugins";
+import {
+  armorPlugin,
+  createAuthenticationPlugin,
+  useSafeQueryErrors,
+} from "lib/graphql/plugins";
 import { startDeletedAccountReconcile } from "lib/idp/reconcileSchedule";
+import describeError from "lib/logging/describeError";
+import safeYogaLogger from "lib/logging/safeYogaLogger";
 import organizationMiddleware from "lib/middleware/organization.middleware";
 import { globalRateLimit } from "lib/rateLimit/clientKey";
 import {
@@ -90,7 +96,7 @@ if (process.env.IGGY_HOST) {
   } catch (err) {
     console.warn(
       "[Events] Publisher init failed, events will be skipped:",
-      err,
+      describeError(err),
     );
   }
 } else {
@@ -166,7 +172,7 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
       description: "Provider key deleted",
     },
   ]).catch((err) => {
-    console.warn("[Events] Schema registration failed:", err);
+    console.warn("[Events] Schema registration failed:", describeError(err));
   });
 }
 
@@ -242,11 +248,16 @@ const app = new Elysia({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
+      // without the messages of the errors it masks
+      logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         createAuthenticationPlugin(),
         // disable GraphQL schema introspection in production to mitigate reverse engineering
         isProdEnv && useDisableIntrospection(),
+        // before the trace records errors, whose messages can carry a query's
+        // parameters
+        useSafeQueryErrors(),
         // Record operation names and timing only: variables, results, the
         // document, and resolver args carry secrets (a new API key's raw
         // value) and personal data. The global provider is passed so spans

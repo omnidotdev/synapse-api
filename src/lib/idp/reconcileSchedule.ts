@@ -6,6 +6,7 @@ import {
   createIdpExistenceLookup,
   reconcileDeletedUsers,
 } from "lib/idp/reconcile";
+import describeError from "lib/logging/describeError";
 
 /** How often the deleted-account reconcile runs */
 const INTERVAL_MS = ms("6h");
@@ -56,13 +57,7 @@ export const startDeletedAccountReconcile = (): (() => void) => {
 
   const pass = () =>
     runExclusive(() => reconcileDeletedUsers({ lookup, apply: true })).catch(
-      (err) =>
-        console.error(
-          "[reconcile] pass failed:",
-          err instanceof Error
-            ? `${err.name}${"code" in err ? `: ${String((err as { code: unknown }).code)}` : ""}`
-            : "unknown error",
-        ),
+      (err) => console.error("[reconcile] pass failed:", describeError(err)),
     );
 
   let interval: ReturnType<typeof setInterval> | undefined;

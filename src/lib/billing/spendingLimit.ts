@@ -36,7 +36,9 @@ interface AetherConfig {
 }
 
 /** Spending limits are unavailable (billing not configured or not answering) */
-export class SpendingLimitUnavailableError extends Error {}
+export class SpendingLimitUnavailableError extends Error {
+  override name = "SpendingLimitUnavailableError";
+}
 
 /** Aether refused a limit value (e.g. below the minimum) */
 export class SpendingLimitRejectedError extends Error {}
@@ -84,6 +86,7 @@ const getSpendingLimit = async (
   } catch (err) {
     throw new SpendingLimitUnavailableError(
       err instanceof Error ? err.message : "request failed",
+      { cause: err },
     );
   }
 
@@ -137,6 +140,7 @@ const setHardLimit = async (
   } catch (err) {
     throw new SpendingLimitUnavailableError(
       err instanceof Error ? err.message : "request failed",
+      { cause: err },
     );
   }
 

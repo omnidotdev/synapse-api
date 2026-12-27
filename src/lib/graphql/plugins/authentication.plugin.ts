@@ -5,6 +5,7 @@ import { GraphQLError } from "graphql";
 import { userTokenVerifier } from "lib/auth/userToken";
 import { encrypt } from "lib/crypto";
 import { providerKeyTable } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 import { upsertActiveUser } from "lib/users/activeUser";
 
 import type { ResolveUserFn } from "@envelop/generic-auth";
@@ -92,7 +93,7 @@ const createResolveUser =
       if (err instanceof AuthenticationError || err instanceof TokenError) {
         console.error(`[Auth] ${err.code}: ${err.message}`);
       } else {
-        console.error("[Auth] Unexpected error:", err);
+        console.error("[Auth] Unexpected error:", describeError(err));
       }
 
       return null;

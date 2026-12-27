@@ -8,6 +8,7 @@ import {
   spendingLimits,
 } from "lib/billing/spendingLimit";
 import { isProdEnv } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 import { authz } from "lib/providers";
 
 import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
@@ -18,23 +19,22 @@ import type { GraphQLContext } from "lib/graphql/createGraphqlContext";
  * (the technical detail is logged, never returned)
  */
 const toClientError = EXPORTABLE(
-  (GraphQLError, SpendingLimitRejectedError) => (err: unknown) => {
-    if (err instanceof SpendingLimitRejectedError) {
-      return new GraphQLError(err.message, {
-        extensions: { code: "BAD_USER_INPUT" },
-      });
-    }
+  (GraphQLError, SpendingLimitRejectedError, describeError) =>
+    (err: unknown) => {
+      if (err instanceof SpendingLimitRejectedError) {
+        return new GraphQLError(err.message, {
+          extensions: { code: "BAD_USER_INPUT" },
+        });
+      }
 
-    console.error(
-      `[spending-limit] ${err instanceof Error ? err.message : "unknown error"}`,
-    );
+      console.error(`[spending-limit] ${describeError(err)}`);
 
-    return new GraphQLError(
-      "Spending limits are unavailable right now. Try again shortly",
-      { extensions: { code: "SERVICE_UNAVAILABLE" } },
-    );
-  },
-  [GraphQLError, SpendingLimitRejectedError],
+      return new GraphQLError(
+        "Spending limits are unavailable right now. Try again shortly",
+        { extensions: { code: "SERVICE_UNAVAILABLE" } },
+      );
+    },
+  [GraphQLError, SpendingLimitRejectedError, describeError],
 );
 
 /**

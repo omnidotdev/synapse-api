@@ -15,6 +15,7 @@ import { publish } from "lib/events/publisher";
 import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
 import { validateOrgMembership } from "lib/idp";
 import { logAuditEvent } from "lib/logging";
+import lib_logging_describeError from "lib/logging/describeError";
 import { billing, events } from "lib/providers";
 import { isVaultEnabled, listVaultKeys, providerToUUID, removeVaultKey, setVaultKey } from "lib/vault/client";
 import { sql } from "pg-sql2";
@@ -115,7 +116,7 @@ const spec_apiKeyProvider = {
     }
   },
   extensions: {
-    oid: "16410",
+    oid: "16418",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -208,7 +209,7 @@ const workspaceCodec = recordCodec({
     }
   },
   extensions: {
-    oid: "16464",
+    oid: "16495",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -292,7 +293,7 @@ const spec_userPreference = {
     }
   },
   extensions: {
-    oid: "16451",
+    oid: "16478",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -398,7 +399,7 @@ const spec_providerKey = {
     }
   },
   extensions: {
-    oid: "16416",
+    oid: "16426",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -512,7 +513,7 @@ const spec_user = {
     }
   },
   extensions: {
-    oid: "16438",
+    oid: "16462",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -699,7 +700,7 @@ const spec_apiKey = {
     }
   },
   extensions: {
-    oid: "16397",
+    oid: "16399",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -859,7 +860,7 @@ const spec_usageEvent = {
     }
   },
   extensions: {
-    oid: "16426",
+    oid: "16441",
     isTableLike: true,
     pg: {
       serviceName: "main",
@@ -1299,7 +1300,7 @@ const toClientError = err => {
       code: "BAD_USER_INPUT"
     }
   });
-  console.error(`[spending-limit] ${err instanceof Error ? err.message : "unknown error"}`);
+  console.error(`[spending-limit] ${lib_logging_describeError(err)}`);
   return new GraphQLError("Spending limits are unavailable right now. Try again shortly", {
     extensions: {
       code: "SERVICE_UNAVAILABLE"

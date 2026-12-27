@@ -6,6 +6,7 @@
  */
 
 import { AUTH_BASE_URL, AUTH_SERVICE_KEY } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 import { CACHE_TTL_MS } from "./orgCache";
 
 /** Request timeout in milliseconds */
@@ -106,9 +107,8 @@ const validateOrgMembership = async (
     return true;
   } catch (err) {
     // network error or timeout - fail open
-    const message = err instanceof Error ? err.message : String(err);
     console.warn(
-      `[IDP] Failed to validate membership for user ${userId} in org ${organizationId}, failing open: ${message}`,
+      `[IDP] Failed to validate membership for user ${userId} in org ${organizationId}, failing open: ${describeError(err)}`,
     );
     return true;
   }

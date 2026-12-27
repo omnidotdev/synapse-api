@@ -35,6 +35,7 @@ import {
   userTable,
   workspaceTable,
 } from "lib/db/schema";
+import describeError from "lib/logging/describeError";
 import { authz, billing } from "lib/providers";
 import { isVaultEnabled, resolveVaultKeys } from "lib/vault/client";
 
@@ -256,7 +257,7 @@ export const createResolveKeyRoute = (
         scope = storedProductScope(apiKey);
       } catch (err) {
         console.error(
-          `[resolve-key] ${err instanceof Error ? err.message : "invalid product scope"} (key ${apiKey.id})`,
+          `[resolve-key] invalid product scope: ${describeError(err)} (key ${apiKey.id})`,
         );
         set.status = 500;
         return { error: "key_misconfigured" };

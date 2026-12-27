@@ -34,6 +34,7 @@ import {
   workspaceTable,
 } from "lib/db/schema";
 import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
+import describeError from "lib/logging/describeError";
 
 interface OrganizationDeletedPayload {
   eventType: "organization.deleted";
@@ -632,7 +633,7 @@ const idpWebhook = new Elysia().post(
       set.status = 200;
       return { received: true };
     } catch (err) {
-      console.error("Error processing IDP webhook:", err);
+      console.error("Error processing IDP webhook:", describeError(err));
       set.status = 500;
       return { error: "Internal Server Error" };
     }

@@ -2,6 +2,8 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
 import { GATEWAY_SECRET, GATEWAY_URL } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
+import knownError from "lib/logging/knownError";
 
 const INVALIDATE_PATH = "/internal/invalidate-key";
 
@@ -103,7 +105,12 @@ export const invalidateGatewayKeys = async (
           signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         });
 
-        if (!res.ok) throw new Error(`gateway responded ${res.status}`);
+        if (!res.ok)
+          throw knownError(
+            "GatewayRefused",
+            `gateway responded ${res.status}`,
+            res.status,
+          );
       }),
     );
 
@@ -119,7 +126,7 @@ export const invalidateGatewayKeys = async (
           targets: targets.length,
           attempted: results.length,
           failed: rejected.length,
-          error: String(rejected[0].reason),
+          error: describeError(rejected[0].reason),
           timestamp: new Date().toISOString(),
         }),
       );
@@ -134,7 +141,7 @@ export const invalidateGatewayKeys = async (
     console.warn(
       JSON.stringify({
         type: "gateway_key_invalidation_failed",
-        error: String(err),
+        error: describeError(err),
         timestamp: new Date().toISOString(),
       }),
     );

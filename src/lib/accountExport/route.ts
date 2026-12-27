@@ -2,6 +2,7 @@ import { Elysia } from "elysia";
 
 import { accountExportServiceKey } from "lib/config/env.config";
 import { dbPool } from "lib/db";
+import describeError from "lib/logging/describeError";
 import { checkExportAuth, isUuid } from "./auth";
 import { exportDocument, readAccount } from "./document";
 import { jsonStream } from "./jsonStream";
@@ -24,17 +25,6 @@ type ExportDb = PgDatabase<NodePgQueryResultHKT, typeof schema>;
  * response has no Content-Length; a failure once it has started cuts the
  * response off rather than ending it as valid but incomplete JSON
  */
-
-/**
- * A log line for a failure without the failed query: Drizzle's own message
- * echoes the query and its parameters (user and key ids)
- */
-const errorSummary = (err: unknown): string => {
-  if (!(err instanceof Error)) return "unknown error";
-  if (err.cause instanceof Error) return `${err.name}: ${err.cause.message}`;
-  if (err.message.startsWith("Failed query")) return err.name;
-  return `${err.name}: ${err.message}`;
-};
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -99,7 +89,7 @@ const handleAccountExport = async (
         now,
       }),
       (err) =>
-        console.error(`[AccountExport] stream failed: ${errorSummary(err)}`),
+        console.error(`[AccountExport] stream failed: ${describeError(err)}`),
     );
 
     return new Response(body, {
@@ -110,7 +100,7 @@ const handleAccountExport = async (
       },
     });
   } catch (err) {
-    console.error(`[AccountExport] failed: ${errorSummary(err)}`);
+    console.error(`[AccountExport] failed: ${describeError(err)}`);
     return json(500, { error: "Account export failed, try again later" });
   }
 };

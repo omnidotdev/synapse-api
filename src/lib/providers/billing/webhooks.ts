@@ -17,6 +17,7 @@ import { BILLING_WEBHOOK_SECRET } from "lib/config/env.config";
 import { dbPool } from "lib/db";
 import { userTable } from "lib/db/schema";
 import { publish } from "lib/events/publisher";
+import describeError from "lib/logging/describeError";
 import { billing } from "lib/providers";
 
 import type {
@@ -218,7 +219,7 @@ const applyEntitlementChange = async (
   for (const { entityType, entityId } of dropped.values()) {
     if (entityType === "user")
       await syncUserPlan(provider, entityId).catch((err) =>
-        console.error("Failed to sync user.plan:", err),
+        console.error("Failed to sync user.plan:", describeError(err)),
       );
 
     void publish({
@@ -293,7 +294,7 @@ async function processWebhook(
 
     return { status: 200, body: { received: true } };
   } catch (err) {
-    console.error("Error processing billing webhook:", err);
+    console.error("Error processing billing webhook:", describeError(err));
     return { status: 500, body: { error: "Internal Server Error" } };
   }
 }

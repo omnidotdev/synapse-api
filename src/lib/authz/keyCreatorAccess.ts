@@ -1,3 +1,5 @@
+import describeError from "lib/logging/describeError";
+
 import type { WardenRelation } from "@omnidotdev/providers";
 
 /** The slice of the Warden client the key creator check needs */
@@ -87,13 +89,13 @@ export const createKeyCreatorAccess = ({
 
       if (lastConfirmed !== undefined && now() - lastConfirmed <= graceMs) {
         console.warn(
-          `[resolve-key] authorization check failed, honoring a confirmation from ${Math.round((now() - lastConfirmed) / 1000)}s ago: ${err instanceof Error ? err.message : String(err)}`,
+          `[resolve-key] authorization check failed, honoring a confirmation from ${Math.round((now() - lastConfirmed) / 1000)}s ago: ${describeError(err)}`,
         );
         return "allowed";
       }
 
       console.error(
-        `[resolve-key] authorization check failed with no recent confirmation: ${err instanceof Error ? err.message : String(err)}`,
+        `[resolve-key] authorization check failed with no recent confirmation: ${describeError(err)}`,
       );
       return "unavailable";
     }

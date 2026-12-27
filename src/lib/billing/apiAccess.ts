@@ -2,6 +2,7 @@ import {
   BILLING_BASE_URL,
   BILLING_SERVICE_API_KEY,
 } from "lib/config/env.config";
+import describeError from "lib/logging/describeError";
 
 /**
  * `granted` / `denied` are Aether's answer; `unavailable` means billing is not
@@ -55,9 +56,7 @@ const checkApiAccess = async (
     const body = (await response.json()) as { hasEntitlement?: unknown };
     return body.hasEntitlement === true ? "granted" : "denied";
   } catch (err) {
-    console.error(
-      `[api-access] Aether check failed: ${err instanceof Error ? err.message : "unknown error"}`,
-    );
+    console.error(`[api-access] Aether check failed: ${describeError(err)}`);
     return "unavailable";
   }
 };
