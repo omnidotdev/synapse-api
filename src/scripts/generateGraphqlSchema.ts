@@ -44,6 +44,7 @@ import { publish } from "lib/events/publisher";
 import { invalidateGatewayKeys } from "lib/gateway/invalidateKeys";
 import { validateOrgMembership } from "lib/idp";
 import { logAuditEvent } from "lib/logging";
+import describeError from "lib/logging/describeError";
 import { authz, billing, events } from "lib/providers";
 import {
   isVaultEnabled,
@@ -165,6 +166,7 @@ const generateGraphqlSchema = async () => {
       "lib/gateway/invalidateKeys": { invalidateGatewayKeys },
       "lib/idp": { validateOrgMembership },
       "lib/logging": { logAuditEvent },
+      "lib/logging/describeError": { default: describeError },
       "lib/providers": { authz, billing, events },
       "lib/vault/client": {
         isVaultEnabled,

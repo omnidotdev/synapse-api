@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { GraphQLError } from "graphql";
 
 import {
@@ -103,8 +103,9 @@ export const countUserRequests = async (
 };
 
 /**
- * Count the active user-created keys in a workspace toward `max_api_keys`.
- * Managed keys are system-provisioned by other Omni products and never count
+ * Count the active keys a workspace's admins created toward `max_api_keys`,
+ * BYOK and credit-billed alike. Keys other Omni products provision never carry
+ * a workspace (`organization_id` stays null), so they never count
  */
 export const countWorkspaceKeys = async (
   db: Db,
@@ -117,7 +118,6 @@ export const countWorkspaceKeys = async (
       and(
         eq(apiKeyTable.organizationId, organizationId),
         isNull(apiKeyTable.revokedAt),
-        ne(apiKeyTable.mode, "managed"),
       ),
     );
 

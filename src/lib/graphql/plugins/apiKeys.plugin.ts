@@ -9,6 +9,7 @@ import {
   entitlementCacheTarget,
   identityProviderUserIdOf,
 } from "lib/billing/billingAccounts";
+import { decideKeyMode } from "lib/billing/keyMode";
 import {
   countWorkspaceKeys,
   resolveKeyOrganization,
@@ -241,6 +242,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           billing,
           entitlementCacheTarget,
           countWorkspaceKeys,
+          decideKeyMode,
           DEFAULT_LIMITS,
           generateApiKey,
           isWithinLimit,
@@ -278,11 +280,10 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
               });
             }
 
-            // Only "byok" is allowed via user-facing mutations; "managed"
-            // keys are system-provisioned via internal routes
-            if (mode !== "byok") {
+            // Reject an unknown mode before any lookup
+            if (mode !== "byok" && mode !== "managed") {
               throw new GraphQLError(
-                'Invalid key mode. Only "byok" is allowed',
+                'Invalid key mode. Use "byok" or "managed"',
                 { extensions: { code: "BAD_USER_INPUT" } },
               );
             }
@@ -299,6 +300,17 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
             const entitlements = await billing
               .getEntitlements(target.entityType, target.entityId, "synapse")
               .catch(() => null);
+
+            // A managed key spends Omni's provider accounts against the
+            // workspace's prepaid credits, so only plans with managed credits
+            // may create one, and never while billing is unreachable
+            const decision = decideKeyMode(mode, entitlements);
+
+            if (!decision.ok) {
+              throw new GraphQLError(decision.message, {
+                extensions: { code: decision.code },
+              });
+            }
 
             const { raw, hash, hint } = generateApiKey();
 
@@ -386,6 +398,7 @@ const apiKeysPlugin = makeExtendSchemaPlugin({
           billing,
           entitlementCacheTarget,
           countWorkspaceKeys,
+          decideKeyMode,
           DEFAULT_LIMITS,
           generateApiKey,
           isWithinLimit,

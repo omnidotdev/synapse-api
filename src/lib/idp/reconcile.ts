@@ -25,6 +25,8 @@ import {
   userTable,
 } from "lib/db/schema";
 import { handleUserDeleted } from "lib/idp/webhooks";
+import describeError from "lib/logging/describeError";
+import knownError from "lib/logging/knownError";
 
 /** Answer from the IDP: every asked id is in exactly one list */
 export type ExistenceAnswer = { found: string[]; missing: string[] };
@@ -89,11 +91,18 @@ export const createIdpExistenceLookup = ({
       signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
     });
     if (response.status !== 200) {
-      throw new Error(`existence lookup answered ${response.status}`);
+      throw knownError(
+        "LookupRefused",
+        `existence lookup answered ${response.status}`,
+        response.status,
+      );
     }
     const body = (await response.json()) as Partial<ExistenceAnswer>;
     if (!Array.isArray(body.found) || !Array.isArray(body.missing)) {
-      throw new Error("existence lookup answered an unexpected shape");
+      throw knownError(
+        "UnexpectedAnswer",
+        "existence lookup answered an unexpected shape",
+      );
     }
     return { found: body.found, missing: body.missing };
   };
@@ -198,7 +207,7 @@ export const reconcileDeletedUsers = async ({
       missing = null;
       console.error(
         "[reconcile] existence lookup failed, batch skipped:",
-        err instanceof Error ? err.message : "unknown error",
+        describeError(err),
       );
     }
     if (missing === null) {
@@ -226,7 +235,7 @@ export const reconcileDeletedUsers = async ({
           result.failedErasures += 1;
           console.error(
             "[reconcile] account erase failed, retried next run:",
-            err instanceof Error ? err.name : "unknown error",
+            describeError(err),
           );
         }
       }
@@ -273,7 +282,7 @@ export const reconcileDeletedUsers = async ({
         result.failedErasures += 1;
         console.error(
           "[reconcile] leftover erase failed, retried next run:",
-          err instanceof Error ? err.name : "unknown error",
+          describeError(err),
         );
       }
     }

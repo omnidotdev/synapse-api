@@ -5,6 +5,8 @@ import { createWithPgClient } from "postgraphile/adaptors/pg";
 
 import createAuthenticationPlugin from "lib/graphql/plugins/authentication.plugin";
 
+import type { AccessTokenVerifier } from "@omnidotdev/providers/auth";
+
 export const makeElysiaApp = () => {
   const app = new Elysia();
 
@@ -21,13 +23,17 @@ const toRequest = (input: Request | URL | string, init?: RequestInit) =>
     ? input
     : new Request(typeof input === "string" ? input : input.toString(), init);
 
-export const makeYogaServer = (opts?: { headers?: Record<string, string> }) => {
+export const makeYogaServer = (opts?: {
+  headers?: Record<string, string>;
+  /** Access token verifier override, e.g. one in `enforce` mode */
+  verifier?: AccessTokenVerifier;
+}) => {
   const { pool, db } = globalThis.__TEST_DATABASE__;
   const withPgClient = createWithPgClient({ pool });
 
   const yoga = createYoga({
     schema,
-    plugins: [createAuthenticationPlugin()],
+    plugins: [createAuthenticationPlugin(opts?.verifier)],
     context: async ({ request }) => ({
       request,
       db,

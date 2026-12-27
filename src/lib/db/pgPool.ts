@@ -1,5 +1,7 @@
 import { Pool } from "pg";
 
+import describeError from "lib/logging/describeError";
+
 /**
  * Postgres database pool.
  * Read DATABASE_URL from `process.env` directly so the pool reflects
@@ -22,7 +24,7 @@ const pgPool = new Pool({
 // error is thrown and crashes the process. Log and swallow so a transient DB
 // connectivity blip degrades gracefully instead of taking the whole API down
 pgPool.on("error", (err) => {
-  console.warn("pg pool idle client error:", err.message);
+  console.warn("pg pool idle client error:", describeError(err));
 });
 
 export default pgPool;

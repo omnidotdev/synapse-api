@@ -1,15 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, it } from "bun:test";
 
 import { DrizzleQueryError } from "drizzle-orm";
 import { createSchema, createYoga } from "graphql-yoga";
 
-import useSafeQueryErrors from "./safeQueryErrors.plugin";
+import useSafeQueryErrors from "lib/graphql/plugins/safeQueryErrors.plugin";
 
 import type { GraphQLError } from "graphql";
 import type { Plugin } from "graphql-yoga";
 
 describe("useSafeQueryErrors", () => {
-  test("restates a failed query before later plugins see it", async () => {
+  it("restates an unexpected error before later plugins see it", async () => {
     const seen: GraphQLError[] = [];
 
     // Stands in for `useOpenTelemetry`, which records errors at this point
@@ -28,9 +28,11 @@ describe("useSafeQueryErrors", () => {
           Query: {
             key: () => {
               throw new DrizzleQueryError(
-                'insert into "api_key" ("key_hash") values ($1)',
-                ["secret-key-hash"],
-                new Error("deadlock detected"),
+                'insert into "webhook_endpoint" ("secret") values ($1)',
+                ["whsec_private_signing_secret"],
+                Object.assign(new Error("deadlock detected"), {
+                  code: "40P01",
+                }),
               );
             },
           },
@@ -48,12 +50,12 @@ describe("useSafeQueryErrors", () => {
     const body = await response.text();
 
     expect(seen.map((error) => error.message)).toEqual([
-      "failed query: deadlock detected",
+      expect.stringContaining("(cause=40P01)"),
     ]);
-    expect(JSON.stringify(seen)).not.toContain("secret-key-hash");
+    expect(JSON.stringify(seen)).not.toContain("whsec_private_signing_secret");
     expect(seen.map((error) => error.stack).join()).not.toContain(
-      "secret-key-hash",
+      "whsec_private_signing_secret",
     );
-    expect(body).not.toContain("secret-key-hash");
+    expect(body).not.toContain("whsec_private_signing_secret");
   });
 });

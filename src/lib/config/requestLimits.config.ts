@@ -20,6 +20,7 @@ type PlanRequestLimit = {
   overageCentsPer1k: number;
 };
 
+// catalog-snapshot: synapse max_requests_per_month overageRates.requests (omni-api planConfigs.ts)
 const PLAN_REQUEST_LIMITS: Record<PlanTier, PlanRequestLimit> = {
   free: {
     maxRequestsPerMonth: 10_000,

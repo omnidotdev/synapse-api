@@ -7,7 +7,7 @@ import { GATEWAY_SECRET } from "lib/config/env.config";
 import { constantTimeEqual, generateApiKey } from "lib/crypto";
 import { dbPool } from "lib/db";
 import { apiKeyTable } from "lib/db/schema";
-import { logSafeError } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
 import { upsertActiveUser } from "lib/users/activeUser";
 
 import type { ProductScope } from "lib/billing/productScope";
@@ -184,9 +184,7 @@ const provisionKeyRoute = new Elysia().post(
     } catch (err) {
       // Never leak a raw DB error to the caller; log server-side only
       console.error(
-        `[provision-managed-key] user upsert failed: ${
-          err instanceof Error ? err.name : "unknown error"
-        }`,
+        `[provision-managed-key] user upsert failed: ${describeError(err)}`,
       );
       set.status = 500;
       return { error: "provisioning failed" };
@@ -229,7 +227,7 @@ const provisionKeyRoute = new Elysia().post(
       await rotateManagedKey(user.id, keyName, scope, { hash, hint });
     } catch (err) {
       console.error(
-        `[provision-managed-key] key upsert failed: ${logSafeError(err)}`,
+        `[provision-managed-key] key upsert failed: ${describeError(err)}`,
       );
       set.status = 500;
       return { error: "provisioning failed" };

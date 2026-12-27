@@ -11,7 +11,6 @@ import { SECURITY_HEADERS } from "@omnidotdev/providers/server";
 import { trace } from "@opentelemetry/api";
 import { sql } from "drizzle-orm";
 import { Elysia } from "elysia";
-import { rateLimit } from "elysia-rate-limit";
 import { useGrafast } from "grafast/envelop";
 import { makeSchema } from "postgraphile";
 import webhooks from "webhooks";
@@ -42,8 +41,10 @@ import {
   useSafeQueryErrors,
 } from "lib/graphql/plugins";
 import { startDeletedAccountReconcile } from "lib/idp/reconcileSchedule";
-import { safeYogaLogger } from "lib/logging/logSafeError";
+import describeError from "lib/logging/describeError";
+import safeYogaLogger from "lib/logging/safeYogaLogger";
 import organizationMiddleware from "lib/middleware/organization.middleware";
+import { globalRateLimit } from "lib/rateLimit/clientKey";
 import {
   dailyUsageRoute,
   provisionKeyRoute,
@@ -95,7 +96,7 @@ if (process.env.IGGY_HOST) {
   } catch (err) {
     console.warn(
       "[Events] Publisher init failed, events will be skipped:",
-      err,
+      describeError(err),
     );
   }
 } else {
@@ -171,7 +172,7 @@ if (VORTEX_API_URL && VORTEX_API_KEY) {
       description: "Provider key deleted",
     },
   ]).catch((err) => {
-    console.warn("[Events] Schema registration failed:", err);
+    console.warn("[Events] Schema registration failed:", describeError(err));
   });
 }
 
@@ -241,27 +242,21 @@ const app = new Elysia({
   // organization-level authZ (safe no-op for non-org routes)
   .use(organizationMiddleware)
   // rate limiting (applies to external routes below)
-  .use(
-    rateLimit({
-      max: 100,
-      duration: 60_000,
-    }),
-  )
+  .use(globalRateLimit())
   .use(
     yoga({
       schema,
       context: createGraphqlContext,
       graphiql: isDevEnv,
-      // Yoga logs the original of every error it masks, and a failed query's
-      // carries its parameters (an API key's hash, a user's email and name)
+      // without the messages of the errors it masks
       logging: safeYogaLogger,
       plugins: [
         ...armorPlugin,
         createAuthenticationPlugin(),
         // disable GraphQL schema introspection in production to mitigate reverse engineering
         isProdEnv && useDisableIntrospection(),
-        // Before the trace records errors: a failed query's message carries
-        // the query's parameters (an API key's hash, an encrypted provider key)
+        // before the trace records errors, whose messages can carry a query's
+        // parameters
         useSafeQueryErrors(),
         // Record operation names and timing only: variables, results, the
         // document, and resolver args carry secrets (a new API key's raw

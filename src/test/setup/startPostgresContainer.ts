@@ -2,17 +2,65 @@
 // @see https://github.com/testcontainers/testcontainers-node/issues/807
 // The issue is marked resolved but still hangs with Bun as of testcontainers v11.11.0
 
-const CONTAINER_LABEL = "synapse-api-test";
+import {
+  DOCKER_TIMEOUT_MS,
+  currentOwner,
+  describeDockerFailure,
+  ownerLabels,
+  startReaper,
+  sweepOrphanedContainers,
+} from "./containerOwner";
+import {
+  POSTGRES_CONTAINER_PORT,
+  PUBLISH_POSTGRES_ON_LOOPBACK,
+  assertContainerRunning,
+  isContainerRunning,
+  readPublishedPort,
+} from "./containerPort";
+
+import type { SweepDeps } from "./containerOwner";
+
+/**
+ * Label key on this repo's test containers. Its value is the owning test
+ * process's pid, and labels beside it (`.host`, `.pidns`, `.boot-id`) say
+ * where that pid lives (see containerOwner), so the orphan cleanup removes
+ * only containers whose run has verifiably exited, never a concurrent run's
+ * live database.
+ *
+ * Checkouts that predate the owner labels removed EVERY container labeled
+ * `synapse-api-test` at startup, whoever ran it. This key deliberately differs
+ * from that one, so a run still on that code never matches, and never
+ * removes, this run's container
+ */
+export const CONTAINER_LABEL = "synapse-api.test-db";
 const POSTGRES_IMAGE = "postgres:16-alpine";
 const POSTGRES_USER = "test";
 const POSTGRES_PASSWORD = "test";
 const POSTGRES_DB = "synapse_api_test";
-// Per-run container name and port so concurrent test runs (this repo and other
-// services on the same machine, or a leftover container from a prior run) never
-// collide on a fixed name or on port 54320.
-const RUN_ID = `${process.pid}-${Math.floor(Math.random() * 1e6)}`;
-const CONTAINER_NAME = `synapse-api-test-postgres-${RUN_ID}`;
-const POSTGRES_PORT = String(20000 + Math.floor(Math.random() * 40000));
+/**
+ * Unique per run: a pid alone repeats across pid namespaces and machines
+ * sharing one Docker daemon, so a random suffix keeps one run's name from ever
+ * matching another's live database. Removal goes by the container ID that
+ * `docker run -d` prints, except when docker run fails, before an ID exists
+ */
+const CONTAINER_NAME = `synapse-api-test-postgres-${process.pid}-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+
+/**
+ * How long `docker run` may take. Longer than other docker commands, since
+ * the first run on a machine pulls the image
+ */
+const DOCKER_RUN_TIMEOUT_MS = 300_000;
+
+/** How long one readiness probe may take before it counts as failed */
+const READINESS_PROBE_TIMEOUT_MS = 10_000;
+
+/** Remove a container by ID or by this run's unique name, bounded */
+const removeContainer = (idOrName: string): void => {
+  Bun.spawnSync({
+    cmd: ["docker", "rm", "-f", idOrName],
+    timeout: DOCKER_TIMEOUT_MS,
+  });
+};
 
 interface PostgresContainer {
   getConnectionUri: () => string;
@@ -23,105 +71,84 @@ let container: PostgresContainer | null = null;
 
 /**
  * Wait for PostgreSQL to be ready to accept connections.
- * Uses pg_isready first, then verifies with an actual query.
+ * Uses pg_isready first, then verifies with an actual query. Both run inside
+ * this run's container, by ID, and go over TCP: the image's entrypoint first
+ * runs a socket-only server to initialize the database, then restarts it, so
+ * a socket check can pass before the server the tests connect to is up. A
+ * container that exits fails the wait at once instead of timing out
  */
 const waitForPostgres = async (
-  containerName: string,
-  timeoutMs = 30000,
+  containerId: string,
+  // initdb alone can take tens of seconds on a loaded machine (several suites
+  // starting containers at once), so allow well beyond a quiet start
+  timeoutMs = 120_000,
 ): Promise<void> => {
   const startTime = Date.now();
 
-  // Wait for pg_isready
-  while (Date.now() - startTime < timeoutMs) {
-    const result = Bun.spawnSync({
+  const check = (cmd: string[]): boolean =>
+    Bun.spawnSync({
       cmd: [
         "docker",
         "exec",
-        containerName,
-        "pg_isready",
+        containerId,
+        ...cmd,
+        "-h",
+        "127.0.0.1",
         "-U",
         POSTGRES_USER,
         "-d",
         POSTGRES_DB,
         "-p",
-        POSTGRES_PORT,
+        String(POSTGRES_CONTAINER_PORT),
       ],
-    });
+      timeout: READINESS_PROBE_TIMEOUT_MS,
+    }).exitCode === 0;
 
-    if (result.exitCode === 0) {
-      break;
+  // Wait for pg_isready, then verify with an actual query
+  for (const cmd of [["pg_isready"], ["psql", "-c", "SELECT 1"]]) {
+    while (!check(cmd)) {
+      assertContainerRunning(containerId);
+      if (Date.now() - startTime >= timeoutMs) {
+        throw new Error(`PostgreSQL not ready after ${timeoutMs}ms`);
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-
-  // Verify with actual query to ensure database is ready
-  while (Date.now() - startTime < timeoutMs) {
-    const result = Bun.spawnSync({
-      cmd: [
-        "docker",
-        "exec",
-        containerName,
-        "psql",
-        "-U",
-        POSTGRES_USER,
-        "-d",
-        POSTGRES_DB,
-        "-p",
-        POSTGRES_PORT,
-        "-c",
-        "SELECT 1",
-      ],
-    });
-
-    if (result.exitCode === 0) {
-      return;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
-  throw new Error(`PostgreSQL not ready after ${timeoutMs}ms`);
 };
 
 /**
- * Clean up any orphaned test containers from previous runs.
+ * Clean up this repo's test containers left behind by runs that have exited.
+ * Only containers that have exited or died, ones past their expires-at label,
+ * and running ones whose owner is verifiably gone (started on this host, in
+ * this pid namespace, since this boot, by a pid no longer running), are
+ * removed, so concurrent runs keep their databases even when they share the
+ * Docker daemon from another machine or pid namespace (see containerOwner).
+ * Returns the IDs `docker rm` reported removing
  */
-export const cleanupOrphanedContainers = async (): Promise<void> => {
+export const cleanupOrphanedContainers = async (
+  deps: SweepDeps = {},
+): Promise<string[]> => {
   try {
-    const result = Bun.spawnSync({
-      cmd: ["docker", "ps", "-aq", "--filter", `label=${CONTAINER_LABEL}`],
-    });
+    const removed = sweepOrphanedContainers(CONTAINER_LABEL, deps);
 
-    const containerIds = result.stdout
-      .toString()
-      .trim()
-      .split("\n")
-      .filter(Boolean);
-
-    if (containerIds.length > 0) {
-      console.log(
-        `[preload] Removing ${containerIds.length} orphaned container(s)...`,
-      );
-      Bun.spawnSync({
-        cmd: ["docker", "rm", "-f", ...containerIds],
-      });
+    if (removed.length > 0) {
+      console.log(`[preload] Removed ${removed.length} orphaned container(s)`);
     }
+
+    return removed;
   } catch {
     // Ignore errors - cleanup is best-effort
+    return [];
   }
 };
 
 /**
- * Start a PostgreSQL container for testing using Docker directly.
- * Uses host networking to avoid Docker port mapping issues.
+ * Start a PostgreSQL container for testing using Docker directly. Postgres is
+ * published on a loopback port Docker picks (see containerPort), and the run
+ * connects only to the port Docker reports for this container's ID
  */
 export const startPostgresContainer = async (): Promise<PostgresContainer> => {
-  // Start the container, publishing the fixed Postgres port to the host. A
-  // fixed published port (rather than `--network host`) keeps the connection
-  // URI deterministic while remaining portable: Docker Desktop on macOS does
-  // not expose host-networked container ports to the host, so `-p` is required
-  // there, and it works identically on Linux CI.
   const startResult = Bun.spawnSync({
     cmd: [
       "docker",
@@ -129,10 +156,11 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
       "-d",
       "--name",
       CONTAINER_NAME,
-      "--label",
-      `${CONTAINER_LABEL}=true`,
+      ...Object.entries(ownerLabels(CONTAINER_LABEL, currentOwner())).flatMap(
+        ([key, value]) => ["--label", `${key}=${value}`],
+      ),
       "-p",
-      `${POSTGRES_PORT}:${POSTGRES_PORT}`,
+      PUBLISH_POSTGRES_ON_LOOPBACK,
       "-e",
       `POSTGRES_USER=${POSTGRES_USER}`,
       "-e",
@@ -141,31 +169,49 @@ export const startPostgresContainer = async (): Promise<PostgresContainer> => {
       `POSTGRES_DB=${POSTGRES_DB}`,
       "-e",
       "POSTGRES_HOST_AUTH_METHOD=trust",
-      "-e",
-      `PGPORT=${POSTGRES_PORT}`,
       POSTGRES_IMAGE,
-      "-c",
-      `port=${POSTGRES_PORT}`,
     ],
+    timeout: DOCKER_RUN_TIMEOUT_MS,
   });
 
-  if (startResult.exitCode !== 0) {
+  // The ID `docker run -d` printed names exactly this run's container, so
+  // teardown never touches another run's database
+  const containerId = startResult.stdout.toString().trim();
+  if (startResult.exitCode !== 0 || !/^[0-9a-f]{64}$/.test(containerId)) {
+    // A failed or timed-out `docker run -d` can still leave the container
+    // behind (stuck in `created`, which the orphan cleanup only removes once
+    // it expires). The name is unique to this run, so removing by it is safe
+    removeContainer(CONTAINER_NAME);
     throw new Error(
-      `Failed to start PostgreSQL container: ${startResult.stderr.toString()}`,
+      `Failed to start PostgreSQL container: docker run ${describeDockerFailure(startResult, DOCKER_RUN_TIMEOUT_MS)}`,
     );
   }
 
-  const connectionUri = `postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT}/${POSTGRES_DB}`;
+  // Reaper: remove the container once this process exits, however it exits
+  startReaper(containerId);
 
-  // Wait for PostgreSQL to be ready
-  await waitForPostgres(CONTAINER_NAME);
-
+  // Tracked before the port read and the wait, so a start that never becomes
+  // ready is still torn down
+  let connectionUri = "";
   container = {
     getConnectionUri: () => connectionUri,
     stop: async () => {
-      Bun.spawnSync({ cmd: ["docker", "rm", "-f", CONTAINER_NAME] });
+      removeContainer(containerId);
     },
   };
+
+  const port = readPublishedPort(containerId);
+  connectionUri = `postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@127.0.0.1:${port}/${POSTGRES_DB}`;
+
+  await waitForPostgres(containerId);
+
+  // Still this run's container, still on the port Docker reported for it
+  if (
+    !isContainerRunning(containerId) ||
+    readPublishedPort(containerId) !== port
+  ) {
+    throw new Error(`Test database container ${containerId} did not stay up`);
+  }
 
   return container;
 };

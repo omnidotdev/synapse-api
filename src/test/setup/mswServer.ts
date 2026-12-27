@@ -19,22 +19,29 @@ export const TEST_USER = {
  * Test key pair for JWT signing/verification.
  * Generated once and reused for all tests.
  */
-const testKeyPair = await generateKeyPair("RS256");
+const testKeyPair = await generateKeyPair("EdDSA");
 const testPublicJwk = await exportJWK(testKeyPair.publicKey);
 testPublicJwk.kid = "test-key-id";
 testPublicJwk.use = "sig";
-testPublicJwk.alg = "RS256";
+testPublicJwk.alg = "EdDSA";
 
 /**
- * Generate a valid test JWT.
+ * Generate a valid test JWT: a Gatekeeper access token minted for this API
+ * (its audience, plus the userinfo one, and a `scope` claim) unless the claims
+ * say otherwise
  */
 export const generateTestToken = async (
   claims: { sub: string } & Record<string, unknown> = { sub: TEST_USER_ID },
 ): Promise<string> => {
   const now = Math.floor(Date.now() / 1000);
 
-  return new SignJWT(claims)
-    .setProtectedHeader({ alg: "RS256", kid: "test-key-id" })
+  return new SignJWT({
+    aud: ["https://api.synapse.omni.dev", `${AUTH_BASE_URL}/oauth2/userinfo`],
+    azp: "synapse-test-client",
+    scope: "openid profile email",
+    ...claims,
+  })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test-key-id" })
     .setIssuer(AUTH_BASE_URL)
     .setIssuedAt(now)
     .setExpirationTime(now + 3600)
@@ -50,8 +57,8 @@ export const TEST_TOKEN = await generateTestToken();
  * Create a MSW server with mocked OIDC calls.
  */
 export const mswServer = setupServer(
-  // Mock JWKS endpoint for JWT verification
-  http.get(`${AUTH_BASE_URL}/.well-known/jwks.json`, () => {
+  // Mock JWKS endpoint for JWT verification (Gatekeeper serves `/jwks`)
+  http.get(`${AUTH_BASE_URL}/jwks`, () => {
     return HttpResponse.json({
       keys: [testPublicJwk],
     });
